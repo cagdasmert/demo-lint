@@ -1,0 +1,81 @@
+# demo-lint
+
+**What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset v3.0 that will hurt
+training (desynced cameras, frozen followers, dropped frames, idle time, stale stats), says why,
+and writes a cleaned copy.
+**Run:** `uv run demo-lint check lerobot/svla_so101_pickplace --out out/report`
+**Worth stealing:** `core/desync.py`, sub-frame camera↔signal lag from motion-energy
+cross-correlation. It's pure numpy and lifts into any project that has a video and a sensor
+stream.
+
+---
+
+## Install
+
+```bash
+uv sync                      # core: numpy, pyarrow, PyAV, huggingface_hub
+uv sync --all-extras         # + Rust kernels (rust/, built by maturin) + lerobot for `fix`
+```
+
+## Use
+
+```bash
+demo-lint check lerobot/svla_so101_pickplace                 # Hub repo id (downloaded once)
+demo-lint check ./data/my_so101_pick --fail-on error         # CI: exit 1 on any error
+demo-lint check ./data/my_so101_pick --out out/report        # report.json + report.html
+demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,stale:0.2 --out ./corrupt
+demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseline out/clean/report.json
+demo-lint fix ./data/my_so101_pick --drop L003,L004,L006 --recompute-stats --out ./data/my_so101_pick_clean
+```
+
+Exit codes: `0` ok, `1` findings at or above `--fail-on`, `2` usage or dataset error.
+
+Outputs:
+- **Terminal:** a per-episode table with one mark per check, plus a summary.
+- **`report.json`:** a stable, versioned schema (`schema_version: 1`).
+- **`report.html`:** one self-contained file (light and dark themes) with per-episode rows,
+  mid-episode thumbnails, state-vs-video motion sparklines, and a click-to-expand L004
+  correlation plot.
+
+The checks, their methods, thresholds and known false positives are in
+[docs/checks.md](docs/checks.md).
+
+## Layout
+
+```
+src/demo_lint/
+  types.py        dataclasses, check catalogue, thresholds
+  core/           pure logic: timestamps, stats, desync (L004), stillness (L005/L006),
+                  faults (injector transforms), checks (verdicts/findings), synthetic,
+                  rust_kernels (adapter for the optional Rust extension)
+  io/             dataset (v3 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
+                  json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools)
+  pipeline.py     lint, inject, score, fix, make_synthetic_dataset
+  cli.py          argparse entry point
+rust/             demo_lint_core: the same signal kernels in Rust (PyO3 + numpy + rayon)
+bench/            AT-1 (injected corruption) and AT-3 (throughput) scripts; results/
+tests/            pytest; `-m slow` runs the LeRobot round-trip (AT-4)
+```
+
+## Acceptance tests
+
+| AT | Status | Evidence |
+|---|---|---|
+| AT-1 injected corruption | pass: 3 real datasets × 6 fault types × 3 severities, 100% precision and recall on every check; L004 sweep 95.5–100% recall, 0 false flags | `bench/results/at1_2026-11-21.md` (`bench/at1_injected.py`) |
+| AT-2 Rust = Python | pass: identical verdicts and findings, max lag diff 0 frames (real data + injected set) | `tests/test_golden.py` |
+| AT-3 ≥ 20× real time | pass: ~150× for 2 cameras, ~100× equivalent for 3 cameras at 640×480 (M4 Pro) | `bench/results/at3_*.md` |
+| AT-4 `fix` round-trip | pass: loads with `LeRobotDataset`, exactly the kept episodes, recomputed stats, source hash unchanged | `tests/test_fix.py` (`-m slow`) |
+| AT-5 field survey | not run: needs 10 public datasets and a human to watch 30 flagged episodes | `bench/survey.py` lints them and writes the review sheet |
+
+## The M2 decision (PRD §6, "why Rust here, honestly")
+
+Measured on an M4 Pro with 14 threads: PyAV decodes the AV1 640×480 streams of
+`svla_so101_pickplace` to 64×48 gray at about 10,000 frames/s. That is ~150× real time for its
+2 cameras, or ~100× for the NFR-1 reference of 3 cameras: 5× above the 20× target.
+
+PyAV releases the GIL while decoding, so plain threads suffice and multiprocessing is not
+needed. Following the PRD's rule, the Rust core therefore **shrank to the signal kernels**:
+motion energy, NCC lag, gaps, monotonicity, idle and freeze. It does not decode video. Both
+backends run at the same speed, because decoding dominates. The Rust core exists, is
+golden-tested against the Python oracle, and is used automatically when installed
+(`--backend python|rust|auto`).

@@ -1,0 +1,660 @@
+"""Compose io + core into the operations the CLI exposes: lint, inject, fix, score."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import shutil
+import time
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from demo_lint.config import Settings
+from demo_lint.core import checks, synthetic
+from demo_lint.core.checks import Kernels
+from demo_lint.core.faults import (
+    DATASET_FAULTS,
+    EPISODE_FAULTS,
+    FaultSpec,
+    allowed_checks,
+    apply_fault,
+    expected_checks,
+)
+from demo_lint.core.stats import RunningStats
+from demo_lint.errors import DemoLintError, MissingDependencyError
+from demo_lint.io import v3_writer
+from demo_lint.io.dataset import (
+    BOOKKEEPING,
+    column_to_numpy,
+    iter_episode_data,
+    load_meta,
+    numeric_features,
+)
+from demo_lint.io.video import decode_gray_segment
+from demo_lint.types import (
+    CHECKS,
+    DatasetMeta,
+    DatasetSummary,
+    EpisodeData,
+    EpisodeMeta,
+    EpisodeResult,
+    FloatArray,
+    Report,
+    Thresholds,
+    Verdict,
+    VideoSignal,
+)
+
+log = logging.getLogger(__name__)
+
+ProgressFn = Callable[[int, int], None]
+
+
+def resolve_kernels(backend: str) -> Kernels:
+    """'python' -> reference kernels; 'rust' -> demo_lint_core (error if missing); 'auto'."""
+    if backend == "python":
+        return checks.python_kernels()
+    try:
+        from demo_lint.core.rust_kernels import rust_kernels
+    except ImportError as exc:
+        if backend == "rust":
+            raise MissingDependencyError(
+                "backend 'rust' needs the demo_lint_core extension: `uv pip install ./rust`"
+            ) from exc
+        return checks.python_kernels()
+    return rust_kernels()
+
+
+def recompute_stats(
+    meta: DatasetMeta, *, include_bookkeeping: bool = False
+) -> dict[str, dict[str, FloatArray]]:
+    """Mean/std/min/max/count of every numeric feature, streamed episode by episode."""
+    feats = [f for f in numeric_features(meta) if include_bookkeeping or f not in BOOKKEEPING]
+    running = {f: RunningStats() for f in feats}
+    for d in iter_episode_data(meta):
+        for f in feats:
+            if f in d.numeric:
+                running[f].update(d.numeric[f])
+    return {f: r.finalize() for f, r in running.items() if r.count}
+
+
+def joint_scale(stats: dict[str, FloatArray] | None, dims: int) -> FloatArray:
+    """Per-joint range (max - min) used to make thresholds unit-free; 1.0 where unknown/zero."""
+    if not stats or "max" not in stats or "min" not in stats:
+        return np.ones(dims)
+    rng = np.ravel(stats["max"] - stats["min"]).astype(np.float64)
+    if rng.size != dims:
+        return np.ones(dims)
+    return np.where(rng > 1e-9, rng, 1.0)
+
+
+def episode_signals(
+    ep: EpisodeMeta, meta: DatasetMeta, *, thumbnails: bool, kernels: Kernels
+) -> list[VideoSignal]:
+    """Decode every camera segment of one episode to motion energy (+ optional thumbnail)."""
+    out = []
+    for cam in meta.video_keys:
+        seg = decode_gray_segment(ep.videos[cam], meta.fps, thumbnail=thumbnails, threads=1)
+        out.append(
+            VideoSignal(
+                camera=cam,
+                n_frames=int(seg.frames.shape[0]),
+                energy=kernels.video_motion_energy(seg.frames),
+                thumbnail_jpeg=seg.thumbnail_jpeg,
+            )
+        )
+    return out
+
+
+def lint(
+    root: Path,
+    settings: Settings,
+    *,
+    source: str | None = None,
+    episodes: list[int] | None = None,
+    on_progress: ProgressFn | None = None,
+) -> Report:
+    """Run every P0 check on the dataset at `root`. Read-only."""
+    t0 = time.perf_counter()
+    meta = load_meta(root)
+    kernels = resolve_kernels(settings.backend)
+    th = settings.thresholds
+    selected = [e for e in meta.episodes if episodes is None or e.episode_index in set(episodes)]
+
+    recomputed = recompute_stats(meta)
+    state_dims = meta.features[meta.state_key].shape[0] if meta.state_key else 0
+    action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
+    state_scale = joint_scale(recomputed.get(meta.state_key or ""), state_dims)
+    action_scale = joint_scale(recomputed.get(meta.action_key or ""), action_dims)
+
+    def job(ep: EpisodeMeta, data: EpisodeData) -> EpisodeResult:
+        videos = episode_signals(ep, meta, thumbnails=settings.thumbnails, kernels=kernels)
+        return checks.check_episode(
+            data,
+            videos,
+            length=ep.length,
+            tasks=ep.tasks,
+            fps=meta.fps,
+            state_scale=state_scale,
+            action_scale=action_scale if action_dims else None,
+            thresholds=th,
+            kernels=kernels,
+        )
+
+    workers = settings.resolved_workers()
+    by_index = {e.episode_index: e for e in selected}
+    results: list[EpisodeResult] = []
+    pending: deque[Future[EpisodeResult]] = deque()
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for data in iter_episode_data(meta, selected):
+            pending.append(pool.submit(job, by_index[data.episode_index], data))
+            while len(pending) >= 2 * workers:  # bound in-flight episodes (NFR-4)
+                results.append(pending.popleft().result())
+                done += 1
+                if on_progress:
+                    on_progress(done, len(selected))
+        while pending:
+            results.append(pending.popleft().result())
+            done += 1
+            if on_progress:
+                on_progress(done, len(selected))
+
+    results.sort(key=lambda r: r.episode_index)
+    results, dataset_findings = checks.finalize_desync(results, fps=meta.fps, thresholds=th)
+    l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
+    dataset_findings += stat_findings
+    dataset_verdicts = {
+        "L013": l013,
+        "L004": Verdict.FLAG if any(f.check == "L004" for f in dataset_findings) else Verdict.PASS,
+    }
+    return Report(
+        dataset=DatasetSummary(
+            source=source or str(root),
+            root=str(root),
+            codebase_version=meta.codebase_version,
+            robot_type=meta.robot_type,
+            fps=meta.fps,
+            total_episodes=meta.total_episodes,
+            total_frames=meta.total_frames,
+            cameras=meta.video_keys,
+        ),
+        thresholds=th,
+        episodes=tuple(results),
+        dataset_findings=tuple(dataset_findings),
+        dataset_verdicts=dataset_verdicts,
+        elapsed_s=time.perf_counter() - t0,
+        backend=kernels.name,
+        workers=workers,
+    )
+
+
+def recording_seconds(report: Report) -> float:
+    return sum(e.duration_s for e in report.episodes)
+
+
+def default_thresholds() -> Thresholds:
+    return Thresholds()
+
+
+# --------------------------------------------------------------------------------------------
+# inject: write a corrupted copy with a ground-truth manifest (FR-5)
+# --------------------------------------------------------------------------------------------
+
+MANIFEST_NAME = "demo_lint_faults.json"
+
+
+def inject(
+    src: Path,
+    out: Path,
+    faults: list[FaultSpec],
+    *,
+    per_fault: int | None = None,
+    fraction: float = 0.1,
+    seed: int = 0,
+    thresholds: Thresholds | None = None,
+) -> dict[str, Any]:
+    """Copy `src` to `out` and apply each episode fault to its own random set of episodes.
+
+    Every fault gets `per_fault` episodes (default: `fraction` of the dataset, at least 1);
+    sets are disjoint so each corrupted episode has exactly one known fault. Dataset faults
+    (stale) are applied to meta/stats.json. stats.json is otherwise recomputed from the
+    corrupted data so only `stale` makes L013 fire. Returns the manifest (also written to
+    out/demo_lint_faults.json). The source is never modified.
+    """
+    th = thresholds or Thresholds()
+    if out.exists() and any(out.iterdir()):
+        raise DemoLintError(f"{out} exists and is not empty")
+    if out.resolve() == src.resolve():
+        raise DemoLintError("--out must differ from the source dataset")
+    meta = load_meta(src)
+    ep_faults = [f for f in faults if f.kind in EPISODE_FAULTS]
+    ds_faults = [f for f in faults if f.kind in DATASET_FAULTS]
+    n_eps = len(meta.episodes)
+    k = per_fault if per_fault is not None else max(1, round(fraction * n_eps))
+    if k * len(ep_faults) > n_eps:
+        raise DemoLintError(
+            f"{len(ep_faults)} faults x {k} episodes exceeds the {n_eps} episodes available"
+        )
+    rng = np.random.default_rng(seed)
+    order = [int(i) for i in rng.permutation([e.episode_index for e in meta.episodes])]
+    assignment: dict[int, FaultSpec] = {}
+    for i, f in enumerate(ep_faults):
+        for ep in order[i * k : (i + 1) * k]:
+            assignment[ep] = f
+
+    shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", MANIFEST_NAME))
+    out_meta = load_meta(out)
+    state_key = out_meta.state_key
+    if state_key is None:
+        raise DemoLintError("dataset has no observation.state; cannot inject faults")
+    lengths, per_episode_cols = _rewrite_data(out_meta, assignment, state_key)
+    _rewrite_episode_meta(out_meta, lengths, per_episode_cols)
+    final = load_meta(out)
+    stats = recompute_stats(final, include_bookkeeping=True)
+    for f in ds_faults:  # stale: stats as computed before the last `param` of episodes existed
+        keep = final.episodes[: max(1, round(len(final.episodes) * (1 - f.param)))]
+        subset = dataclasses.replace(final, episodes=keep)
+        stats = recompute_stats(subset, include_bookkeeping=True)
+    merged = {k: v for k, v in meta.stats.items() if k not in stats}  # keep image stats
+    merged.update(stats)
+    v3_writer.write_stats(out, merged)
+    info_path = out / "meta" / "info.json"
+    info = json.loads(info_path.read_text())
+    info["total_frames"] = int(sum(lengths.values()))
+    v3_writer.write_json(info_path, info)
+
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "source": str(src),
+        "seed": seed,
+        "thresholds": dataclasses.asdict(th),
+        "episodes": [
+            {
+                "episode": ep,
+                "fault": f.kind,
+                "param": f.param,
+                "label": f.label(),
+                "expected": list(expected_checks(f, th)),
+                "allowed": list(allowed_checks(f)),
+            }
+            for ep, f in sorted(assignment.items())
+        ],
+        "dataset": [
+            {
+                "fault": f.kind,
+                "param": f.param,
+                "label": f.label(),
+                "expected": list(expected_checks(f, th)),
+            }
+            for f in ds_faults
+        ],
+    }
+    v3_writer.write_json(out / MANIFEST_NAME, manifest)
+    return manifest
+
+
+def _rewrite_data(
+    meta: DatasetMeta, assignment: dict[int, FaultSpec], state_key: str
+) -> tuple[dict[int, int], dict[int, dict[str, FloatArray]]]:
+    """Apply faults inside every data file; renumber frame_index and the global index."""
+    dtypes = {k: f.dtype for k, f in meta.features.items()}
+    by_file: dict[Path, list[EpisodeMeta]] = {}
+    for e in meta.episodes:
+        by_file.setdefault(e.data_file, []).append(e)
+    lengths: dict[int, int] = {}
+    changed: dict[int, dict[str, FloatArray]] = {}
+    next_index = 0
+    for path in sorted(by_file, key=lambda p: min(e.episode_index for e in by_file[p])):
+        table = pq.read_table(path)
+        ep_col = table.column("episode_index").to_numpy()
+        pieces = []
+        for e in sorted(by_file[path], key=lambda e: e.episode_index):
+            rows = np.flatnonzero(ep_col == e.episode_index)
+            cols = {
+                n: column_to_numpy(table.column(n).take(pa.array(rows))) for n in table.column_names
+            }
+            if e.episode_index in assignment:
+                cols = apply_fault(
+                    cols,
+                    assignment[e.episode_index],
+                    fps=meta.fps,
+                    state_key=state_key,
+                    action_key=meta.action_key,
+                )
+                changed[e.episode_index] = cols
+            t = cols["timestamp"].shape[0]
+            cols["frame_index"] = np.arange(t, dtype=np.float64)
+            cols["index"] = np.arange(next_index, next_index + t, dtype=np.float64)
+            next_index += t
+            lengths[e.episode_index] = t
+            pieces.append(v3_writer.frames_table(cols, dtypes).select(table.column_names))
+        v3_writer.write_parquet(path, pa.concat_tables(pieces))
+    return lengths, changed
+
+
+def _rewrite_episode_meta(
+    meta: DatasetMeta, lengths: dict[int, int], changed: dict[int, dict[str, FloatArray]]
+) -> None:
+    """Update length / dataset_from_index / dataset_to_index (and numeric per-episode stats of
+    corrupted episodes) in every meta/episodes file."""
+    files = sorted((meta.root / "meta" / "episodes").glob("chunk-*/file-*.parquet"))
+    start = 0
+    starts: dict[int, int] = {}
+    for ep in sorted(lengths):
+        starts[ep] = start
+        start += lengths[ep]
+    for f in files:
+        table = pq.read_table(f)
+        eps = table.column("episode_index").to_pylist()
+        updates: dict[str, list[Any]] = {
+            "length": [lengths[e] for e in eps],
+            "dataset_from_index": [starts[e] for e in eps],
+            "dataset_to_index": [starts[e] + lengths[e] for e in eps],
+        }
+        for name in table.column_names:
+            if not name.startswith("stats/"):
+                continue
+            _, feat, stat = name.split("/", 2)
+            if not any(feat in cols for cols in changed.values()):
+                continue
+            values = table.column(name).to_pylist()
+            for i, e in enumerate(eps):
+                if e in changed and feat in changed[e]:
+                    rs = RunningStats()
+                    rs.update(changed[e][feat])
+                    st = rs.finalize()
+                    if stat in st:
+                        v = st[stat]
+                        values[i] = (
+                            [int(x) for x in v] if stat == "count" else [float(x) for x in v]
+                        )
+            updates[name] = values
+        for name, values in updates.items():
+            i = table.column_names.index(name)
+            table = table.set_column(i, name, pa.array(values, type=table.schema.field(name).type))
+        v3_writer.write_parquet(f, table)
+
+
+# --------------------------------------------------------------------------------------------
+# score: precision / recall of a report against an injection manifest (AT-1)
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CheckScore:
+    check: str
+    tp: int
+    fp: int
+    fn: int
+    excluded: int  # flagged or unknown already in the clean baseline: neither TP nor FP
+
+    @property
+    def precision(self) -> float:
+        return self.tp / (self.tp + self.fp) if self.tp + self.fp else float("nan")
+
+    @property
+    def recall(self) -> float:
+        return self.tp / (self.tp + self.fn) if self.tp + self.fn else float("nan")
+
+
+def score(
+    report: dict[str, Any], manifest: dict[str, Any], baseline: dict[str, Any] | None = None
+) -> dict[str, CheckScore]:
+    """Per-check TP/FP/FN of `report` (report.json dict of the corrupted dataset).
+
+    Episodes the clean `baseline` report already flags for a check are excluded for that check:
+    they are real defects of the source, not injected ones. So are episodes the baseline calls
+    `unknown` for it (too little signal to judge, e.g. a 14-frame stub for L004): the check
+    declared it cannot judge them, which is not a missed detection. Flags on episodes whose
+    fault lists the check as `allowed` (a legitimate side effect) count neither way.
+    """
+    expected: dict[str, set[int]] = {}
+    allowed: dict[str, set[int]] = {}
+    for e in manifest["episodes"]:
+        for c in e["expected"]:
+            expected.setdefault(c, set()).add(int(e["episode"]))
+        for c in e.get("allowed", []):
+            allowed.setdefault(c, set()).add(int(e["episode"]))
+    pre: dict[str, set[int]] = {}
+    if baseline is not None:
+        pre = {c: set(v) for c, v in baseline["summary"]["episodes_flagged"].items()}
+        for e in baseline["episodes"]:
+            for c, v in e["verdicts"].items():
+                if v == "unknown":
+                    pre.setdefault(c, set()).add(int(e["episode_index"]))
+    out: dict[str, CheckScore] = {}
+    for c, flagged_list in report["summary"]["episodes_flagged"].items():
+        flagged = set(flagged_list) - pre.get(c, set()) - allowed.get(c, set())
+        exp = expected.get(c, set()) - pre.get(c, set())
+        out[c] = CheckScore(
+            c,
+            len(flagged & exp),
+            len(flagged - exp),
+            len(exp - flagged),
+            len(pre.get(c, set())),
+        )
+    ds_expected = {c for f in manifest.get("dataset", []) for c in f["expected"]}
+    for c, verdict in report["summary"]["dataset_verdicts"].items():
+        if c != "L013":
+            continue
+        hit = verdict == "flag"
+        base_hit = baseline is not None and baseline["summary"]["dataset_verdicts"].get(c) == "flag"
+        if base_hit:
+            out[c] = CheckScore(c, 0, 0, 0, 1)
+            continue
+        injected = c in ds_expected
+        out[c] = CheckScore(
+            c, int(hit and injected), int(hit and not injected), int(injected and not hit), 0
+        )
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# synthetic datasets for tests and benchmarks
+# --------------------------------------------------------------------------------------------
+
+
+def make_synthetic_dataset(
+    root: Path,
+    *,
+    n_episodes: int = 3,
+    seconds: float = 4.0,
+    fps: float = 30.0,
+    cameras: tuple[str, ...] = ("observation.images.front",),
+    width: int = 160,
+    height: int = 120,
+    seed: int = 0,
+    task: str = "pick the cube",
+) -> Path:
+    """Write a small, clean, LeRobotDataset-v3-shaped dataset (one data + one video file per
+    camera, all episodes concatenated) and return its root."""
+    n = int(round(seconds * fps))
+    eps = [
+        synthetic.episode(n + (i % 3) * 7, fps, seed=seed + i, width=width, height=height)
+        for i in range(n_episodes)
+    ]
+    names = list(synthetic.JOINT_NAMES)
+    features: dict[str, Any] = {
+        "action": {"dtype": "float32", "shape": [6], "names": names},
+        "observation.state": {"dtype": "float32", "shape": [6], "names": names},
+    }
+    for cam in cameras:
+        features[cam] = {
+            "dtype": "video",
+            "shape": [height, width, 3],
+            "names": ["height", "width", "channels"],
+            "info": {
+                "video.height": height,
+                "video.width": width,
+                "video.codec": "h264",
+                "video.pix_fmt": "yuv420p",
+                "video.is_depth_map": False,
+                "video.fps": int(fps),
+                "video.channels": 3,
+                "has_audio": False,
+            },
+        }
+    for k, dt in (
+        ("timestamp", "float32"),
+        ("frame_index", "int64"),
+        ("episode_index", "int64"),
+        ("index", "int64"),
+        ("task_index", "int64"),
+    ):
+        features[k] = {"dtype": dt, "shape": [1], "names": None}
+    dtypes = {k: v["dtype"] for k, v in features.items()}
+
+    pieces, rows, start, t_video = [], [], 0, 0.0
+    for i, e in enumerate(eps):
+        t = e.state.shape[0]
+        cols = {
+            "action": e.action,
+            "observation.state": e.state,
+            "timestamp": np.arange(t) / fps,
+            "frame_index": np.arange(t, dtype=np.float64),
+            "episode_index": np.full(t, float(i)),
+            "index": np.arange(start, start + t, dtype=np.float64),
+            "task_index": np.zeros(t),
+        }
+        pieces.append(v3_writer.frames_table(cols, dtypes))
+        row: dict[str, Any] = {
+            "episode_index": i,
+            "tasks": [task],
+            "length": t,
+            "dataset_from_index": start,
+            "dataset_to_index": start + t,
+        }
+        for cam in cameras:
+            row[f"videos/{cam}/from_timestamp"] = t_video
+            row[f"videos/{cam}/to_timestamp"] = t_video + t / fps
+        rows.append(row)
+        start += t
+        t_video += t / fps
+    data_path = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
+    video_path = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
+    v3_writer.write_parquet(
+        root / data_path.format(chunk_index=0, file_index=0), pa.concat_tables(pieces)
+    )
+    for cam in cameras:
+        frames = (v3_writer.gray_to_rgb(f) for e in eps for f in e.frames)
+        v3_writer.encode_video(
+            root / video_path.format(video_key=cam, chunk_index=0, file_index=0),
+            frames,
+            fps=fps,
+            width=width,
+            height=height,
+        )
+    meta_rows = []
+    for row in rows:
+        r = dict(row)
+        r["meta/episodes/chunk_index"] = 0
+        r["meta/episodes/file_index"] = 0
+        meta_rows.append(r)
+    v3_writer.write_parquet(
+        root / "meta/episodes/chunk-000/file-000.parquet",
+        v3_writer.episodes_meta_table(meta_rows, cameras),
+    )
+    v3_writer.write_tasks(root, {0: task})
+    info = {
+        "codebase_version": "v3.0",
+        "robot_type": "synthetic_so101",
+        "total_episodes": n_episodes,
+        "total_frames": start,
+        "total_tasks": 1,
+        "chunks_size": 1000,
+        "fps": int(fps),
+        "splits": {"train": f"0:{n_episodes}"},
+        "data_path": data_path,
+        "video_path": video_path,
+        "features": features,
+        "data_files_size_in_mb": 100,
+        "video_files_size_in_mb": 500,
+    }
+    v3_writer.write_json(root / "meta" / "info.json", info)
+    meta = load_meta(root)
+    stats = recompute_stats(meta, include_bookkeeping=True)
+    for cam in cameras:  # LeRobot keeps per-channel image stats; approximate them
+        stats[cam] = {
+            "min": np.zeros((3, 1, 1)),
+            "max": np.ones((3, 1, 1)),
+            "mean": np.full((3, 1, 1), 0.4),
+            "std": np.full((3, 1, 1), 0.2),
+            "count": np.array([float(start)]),
+        }
+    v3_writer.write_stats(root, stats)
+    return root
+
+
+# --------------------------------------------------------------------------------------------
+# fix: write a new dataset without the flagged episodes (FR-8)
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class FixPlan:
+    drop: dict[int, tuple[str, ...]]  # episode -> checks that flagged it
+    keep: int
+
+
+def plan_fix(report: Report, checks_to_drop: list[str]) -> FixPlan:
+    """Episodes flagged by any of `checks_to_drop` in a fresh lint report."""
+    flagged = {c: report.flagged_episodes(c) for c in checks_to_drop if c in CHECKS}
+    findings = [(f.episode, f.check, f.details) for f in report.findings]
+    return plan_fix_from_flags(
+        flagged, len(report.episodes), checks_to_drop, keep=explained_desync(findings)
+    )
+
+
+def explained_desync(findings: list[tuple[int | None, str, dict[str, Any]]]) -> set[int]:
+    """Episodes whose every L004 finding is explained by a camera's systematic offset: the
+    PRD's "fix the recording setup, don't drop episodes". (episode, check, details) tuples."""
+    seen: dict[int, bool] = {}
+    for ep, check, details in findings:
+        if ep is None or check != "L004":
+            continue
+        ok = bool(details.get("explained_by_systematic_offset"))
+        seen[ep] = seen.get(ep, True) and ok
+    return {ep for ep, ok in seen.items() if ok}
+
+
+def plan_fix_from_flags(
+    flagged: dict[str, list[int]],
+    total_episodes: int,
+    checks_to_drop: list[str],
+    *,
+    keep: set[int] | None = None,
+) -> FixPlan:
+    """Episodes flagged by any of `checks_to_drop` (episode-scope, droppable checks only), given
+    check -> flagged episode indices (e.g. report.json's summary.episodes_flagged). Episodes in
+    `keep` are not dropped for L004 (see `explained_desync`)."""
+    bad = [c for c in checks_to_drop if c not in CHECKS or not CHECKS[c].droppable]
+    if bad:
+        ok = ", ".join(c for c in CHECKS if CHECKS[c].droppable)
+        raise DemoLintError(f"cannot drop by {', '.join(bad)}; droppable checks: {ok}")
+    keep = keep or set()
+    drop: dict[int, list[str]] = {}
+    for c in checks_to_drop:
+        for ep in flagged.get(c, []):
+            if c == "L004" and int(ep) in keep:
+                continue
+            drop.setdefault(int(ep), []).append(c)
+    return FixPlan({k: tuple(v) for k, v in sorted(drop.items())}, total_episodes - len(drop))
+
+
+def fix(src: Path, out: Path, plan: FixPlan, *, recompute: bool) -> None:
+    """Write `out` = `src` minus plan.drop, via LeRobot's tools. The source is never modified."""
+    from demo_lint.io.lerobot_edit import write_without_episodes
+
+    if plan.keep == 0:
+        raise DemoLintError("every episode would be dropped; nothing to write")
+    write_without_episodes(src, out, sorted(plan.drop), recompute_stats=recompute)

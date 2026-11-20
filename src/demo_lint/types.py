@@ -1,0 +1,245 @@
+"""Shared types. Depends on: numpy."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+"""Float64 array; the docstring of each user states its shape."""
+
+GrayU8 = npt.NDArray[np.uint8]
+"""(N, H, W) uint8 grayscale frames, 0..255, C-contiguous."""
+
+DetailValue = float | int | str | bool | None
+
+
+class Severity(StrEnum):
+    INFO = "info"
+    WARN = "warn"
+    ERROR = "error"
+
+    @property
+    def rank(self) -> int:
+        return {"info": 0, "warn": 1, "error": 2}[self.value]
+
+
+class Verdict(StrEnum):
+    """Outcome of one check on one episode (or on the dataset)."""
+
+    PASS = "pass"
+    FLAG = "flag"
+    UNKNOWN = "unknown"  # not enough signal to judge; never counted as a pass
+    SKIP = "skip"  # check not applicable (e.g. no video, no action feature)
+
+
+# The fixed set of checks (PRD §4): id, severity, title, scope, and whether `fix` may drop by it.
+
+
+@dataclass(frozen=True, slots=True)
+class CheckSpec:
+    id: str
+    severity: Severity
+    title: str
+    scope: str  # "episode" or "dataset"
+    droppable: bool  # `fix --drop` may remove episodes flagged by it
+
+
+CHECKS: dict[str, CheckSpec] = {
+    c.id: c
+    for c in (
+        CheckSpec("L001", Severity.ERROR, "Timestamp gaps", "episode", True),
+        CheckSpec("L002", Severity.ERROR, "Non-monotonic / duplicate timestamps", "episode", True),
+        CheckSpec("L003", Severity.ERROR, "Video / data length mismatch", "episode", True),
+        CheckSpec("L004", Severity.ERROR, "Camera / state desync", "episode", True),
+        CheckSpec("L005", Severity.WARN, "Idle head / tail", "episode", True),
+        CheckSpec("L006", Severity.ERROR, "Mid-episode freeze", "episode", True),
+        CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
+    )
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    check: str
+    severity: Severity
+    message: str
+    episode: int | None = None  # None: dataset-level finding
+    camera: str | None = None
+    details: dict[str, DetailValue] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Thresholds:
+    """Every tunable threshold of every check. Defaults are the documented ones (docs/checks.md)."""
+
+    # L001: a gap is diff(timestamp) > gap_factor / fps
+    gap_factor: float = 1.5
+    # L003: flag when |decoded frames - parquet rows| > this
+    length_mismatch_frames: int = 1
+    # L004
+    desync_max_lag_frames: float = 1.0
+    desync_robust_z: float = 3.0
+    desync_search_s: float = 0.5
+    desync_min_peak: float = 0.3
+    desync_tie_margin: float = 0.03  # near-equal NCC peaks: the one closest to zero lag wins
+    desync_mad_floor_frames: float = 0.25
+    desync_min_confident: int = 5  # confident episodes needed before dataset statistics are used
+    # L005: idle = nothing (state or action) leaves an eps-box, in units of joint range
+    idle_min_s: float = 1.0
+    idle_eps: float = 0.02
+    # L006: state bit-constant for > freeze_min_s while actions travel > freeze_action_eps
+    freeze_min_s: float = 0.5
+    freeze_state_tol: float = 1e-6  # in units of joint range
+    freeze_action_eps: float = 0.02
+    freeze_response_s: float = 0.2  # follower response time excluded from action travel
+    # L013: relative difference between stats.json and recomputed stats
+    stats_rel_tol: float = 0.01
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureSpec:
+    name: str
+    dtype: str
+    shape: tuple[int, ...]
+    names: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class VideoSegment:
+    """Where one episode lives inside a (multi-episode) video file."""
+
+    path: Path
+    from_s: float
+    to_s: float
+    codec: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeMeta:
+    episode_index: int
+    length: int
+    tasks: tuple[str, ...]
+    data_file: Path
+    from_index: int  # global `index` of the first frame
+    to_index: int  # exclusive
+    videos: dict[str, VideoSegment]
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetMeta:
+    root: Path
+    codebase_version: str
+    robot_type: str | None
+    fps: float
+    features: dict[str, FeatureSpec]
+    video_keys: tuple[str, ...]
+    total_episodes: int
+    total_frames: int
+    stats: dict[str, dict[str, FloatArray]]  # feature -> stat -> array, as in meta/stats.json
+    tasks: dict[int, str]
+    episodes: tuple[EpisodeMeta, ...]
+
+    @property
+    def state_key(self) -> str | None:
+        return "observation.state" if "observation.state" in self.features else None
+
+    @property
+    def action_key(self) -> str | None:
+        return "action" if "action" in self.features else None
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeData:
+    """Numeric parquet columns of one episode. Rows are frames, in file order."""
+
+    episode_index: int
+    timestamps: FloatArray  # (T,) seconds
+    state: FloatArray | None  # (T, D)
+    action: FloatArray | None  # (T, D)
+    numeric: dict[str, FloatArray]  # every numeric feature, (T,) or (T, D), for stats
+
+
+@dataclass(frozen=True, slots=True)
+class VideoSignal:
+    """What the checks need from one camera's segment of one episode."""
+
+    camera: str
+    n_frames: int
+    energy: FloatArray  # (n_frames - 1,) mean |I_t - I_{t-1}| on 64x48 gray
+    thumbnail_jpeg: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LagEstimate:
+    """L004 cross-correlation result for one (episode, camera).
+
+    `lag_frames` > 0 means the video lags the state: an event appears in the video that many
+    frames after it appears in `observation.state`.
+    """
+
+    lag_frames: float
+    peak: float  # normalized cross-correlation at the peak, -1..1
+    prominence: float  # peak minus the best distinct competing peak (reported, not gated)
+    confident: bool  # peak >= min_peak and not on the search boundary
+    lags: FloatArray  # (L,) integer lags searched, in frames
+    curve: FloatArray  # (L,) NCC at each lag
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeResult:
+    episode_index: int
+    length: int
+    duration_s: float
+    tasks: tuple[str, ...]
+    verdicts: dict[str, Verdict]  # check id -> verdict (worst over cameras)
+    findings: tuple[Finding, ...]
+    lags: dict[str, LagEstimate]  # camera -> estimate
+    video_frames: dict[str, int]  # camera -> decoded frames
+    state_energy: FloatArray | None  # (T-1,) for sparklines
+    video_energy: dict[str, FloatArray]  # camera -> (n_frames-1,)
+    thumbnails: dict[str, bytes]  # camera -> JPEG bytes
+    idle_head_s: float | None = None
+    idle_tail_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetSummary:
+    source: str
+    root: str
+    codebase_version: str
+    robot_type: str | None
+    fps: float
+    total_episodes: int
+    total_frames: int
+    cameras: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    dataset: DatasetSummary
+    thresholds: Thresholds
+    episodes: tuple[EpisodeResult, ...]
+    dataset_findings: tuple[Finding, ...]
+    dataset_verdicts: dict[str, Verdict]  # dataset-scope checks (L013) and L004 systematic offset
+    elapsed_s: float
+    backend: str
+    workers: int
+
+    @property
+    def findings(self) -> tuple[Finding, ...]:
+        eps = tuple(f for e in self.episodes for f in e.findings)
+        return self.dataset_findings + eps
+
+    def severity_counts(self) -> dict[str, int]:
+        out = {s.value: 0 for s in Severity}
+        for f in self.findings:
+            out[f.severity.value] += 1
+        return out
+
+    def flagged_episodes(self, check: str) -> list[int]:
+        return [e.episode_index for e in self.episodes if e.verdicts.get(check) == Verdict.FLAG]

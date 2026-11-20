@@ -1,0 +1,366 @@
+"""Turn signals into verdicts and findings for checks L001-L006 and L013.
+
+Pure: takes arrays and metadata values, returns EpisodeResult / Finding. The numeric kernels are
+passed in as a `Kernels` value so the Python reference and the Rust core run the same logic.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from demo_lint.core import desync, stillness, timestamps
+from demo_lint.core.stats import StatsComparison, compare_stats
+from demo_lint.types import (
+    CHECKS,
+    EpisodeData,
+    EpisodeResult,
+    Finding,
+    FloatArray,
+    GrayU8,
+    LagEstimate,
+    Thresholds,
+    Verdict,
+    VideoSignal,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Kernels:
+    """The numeric functions the checks use. `PYTHON` is the reference implementation."""
+
+    name: str
+    find_gaps: Callable[..., timestamps.GapResult]
+    find_non_monotonic: Callable[[FloatArray], timestamps.MonotonicResult]
+    video_motion_energy: Callable[[GrayU8], FloatArray]
+    state_motion_energy: Callable[[FloatArray, FloatArray], FloatArray]
+    estimate_lag: Callable[..., LagEstimate]
+    idle_head_tail: Callable[..., stillness.IdleResult]
+    find_freezes: Callable[..., list[stillness.Freeze]]
+
+
+def python_kernels() -> Kernels:
+    """The reference implementation (this package's pure-numpy functions)."""
+    return Kernels(
+        name="python",
+        find_gaps=timestamps.find_gaps,
+        find_non_monotonic=timestamps.find_non_monotonic,
+        video_motion_energy=desync.video_motion_energy,
+        state_motion_energy=desync.state_motion_energy,
+        estimate_lag=desync.estimate_lag,
+        idle_head_tail=stillness.idle_head_tail,
+        find_freezes=stillness.find_freezes,
+    )
+
+
+def _finding(check: str, message: str, **kw: object) -> Finding:
+    return Finding(check=check, severity=CHECKS[check].severity, message=message, **kw)  # type: ignore[arg-type]
+
+
+def worst(verdicts: Sequence[Verdict]) -> Verdict:
+    order = [Verdict.FLAG, Verdict.UNKNOWN, Verdict.PASS, Verdict.SKIP]
+    for v in order:
+        if v in verdicts:
+            return v
+    return Verdict.SKIP
+
+
+def check_episode(
+    data: EpisodeData,
+    videos: Sequence[VideoSignal],
+    *,
+    length: int,
+    tasks: tuple[str, ...],
+    fps: float,
+    state_scale: FloatArray,
+    action_scale: FloatArray | None,
+    thresholds: Thresholds,
+    kernels: Kernels | None = None,
+) -> EpisodeResult:
+    """Per-episode checks. L004 is estimated here (lags) and judged later by `finalize_desync`."""
+    kernels = kernels or python_kernels()
+    ep = data.episode_index
+    th = thresholds
+    findings: list[Finding] = []
+    verdicts: dict[str, Verdict] = {}
+    ts = data.timestamps
+    n_rows = int(ts.shape[0])
+
+    # L001 timestamp gaps
+    gaps = kernels.find_gaps(ts, fps, gap_factor=th.gap_factor)
+    verdicts["L001"] = Verdict.FLAG if gaps.n_gaps else Verdict.PASS
+    if gaps.n_gaps:
+        findings.append(
+            _finding(
+                "L001",
+                f"{gaps.n_gaps} timestamp gap(s), worst {gaps.worst_gap_s * 1e3:.0f} ms "
+                f"(frame period {1e3 / fps:.1f} ms)",
+                episode=ep,
+                details={
+                    "n_gaps": gaps.n_gaps,
+                    "worst_gap_ms": round(gaps.worst_gap_s * 1e3, 2),
+                    "first_rows": ",".join(map(str, gaps.first_gap_rows)),
+                },
+            )
+        )
+
+    # L002 non-monotonic / duplicate timestamps
+    mono = kernels.find_non_monotonic(ts)
+    bad = mono.n_duplicates + mono.n_backwards
+    verdicts["L002"] = Verdict.FLAG if bad else Verdict.PASS
+    if bad:
+        findings.append(
+            _finding(
+                "L002",
+                f"{mono.n_duplicates} duplicate and {mono.n_backwards} backwards timestamp step(s)",
+                episode=ep,
+                details={
+                    "n_duplicates": mono.n_duplicates,
+                    "n_backwards": mono.n_backwards,
+                    "first_rows": ",".join(map(str, mono.first_bad_rows)),
+                },
+            )
+        )
+
+    # L003 video <-> data length
+    l003: list[Verdict] = []
+    for v in videos:
+        diff = v.n_frames - n_rows
+        if abs(diff) > th.length_mismatch_frames:
+            l003.append(Verdict.FLAG)
+            findings.append(
+                _finding(
+                    "L003",
+                    f"{v.camera}: {v.n_frames} video frames vs {n_rows} data rows ({diff:+d})",
+                    episode=ep,
+                    camera=v.camera,
+                    details={"video_frames": v.n_frames, "rows": n_rows, "diff": diff},
+                )
+            )
+        else:
+            l003.append(Verdict.PASS)
+    verdicts["L003"] = worst(l003) if l003 else Verdict.SKIP
+
+    # L004 lag estimates (judged at dataset level)
+    lags: dict[str, LagEstimate] = {}
+    state_energy: FloatArray | None = None
+    if data.state is not None:
+        state_energy = kernels.state_motion_energy(data.state, state_scale)
+        max_lag = max(1, round(th.desync_search_s * fps))
+        for v in videos:
+            n = min(v.energy.size, state_energy.size)
+            lags[v.camera] = kernels.estimate_lag(
+                state_energy[:n],
+                v.energy[:n],
+                max_lag=max_lag,
+                min_peak=th.desync_min_peak,
+                tie_margin=th.desync_tie_margin,
+            )
+    verdicts["L004"] = Verdict.SKIP if not lags else Verdict.UNKNOWN
+
+    # L005 idle head / tail, L006 mid-episode freeze
+    idle_head_s = idle_tail_s = None
+    if data.state is not None and n_rows > 0:
+        idle = kernels.idle_head_tail(
+            data.state, data.action, state_scale, action_scale=action_scale, eps=th.idle_eps
+        )
+        idle_head_s, idle_tail_s = idle.head_frames / fps, idle.tail_frames / fps
+        long_head = idle_head_s > th.idle_min_s
+        long_tail = idle_tail_s > th.idle_min_s
+        whole = idle.head_frames >= n_rows
+        verdicts["L005"] = Verdict.FLAG if (long_head or long_tail) else Verdict.PASS
+        if long_head or long_tail:
+            msg = (
+                f"no motion in the whole episode ({n_rows / fps:.1f} s)"
+                if whole
+                else f"idle head {idle_head_s:.1f} s, tail {idle_tail_s:.1f} s "
+                f"(> {th.idle_min_s:g} s)"
+            )
+            findings.append(
+                _finding(
+                    "L005",
+                    msg,
+                    episode=ep,
+                    details={
+                        "head_s": round(idle_head_s, 3),
+                        "tail_s": round(idle_tail_s, 3),
+                        "trim_head_frames": idle.head_frames if long_head else 0,
+                        "trim_tail_frames": idle.tail_frames if long_tail else 0,
+                    },
+                )
+            )
+        min_frames = math.floor(th.freeze_min_s * fps) + 1  # strictly longer than freeze_min_s
+        freezes = kernels.find_freezes(
+            data.state,
+            data.action,
+            state_scale,
+            min_frames=min_frames,
+            action_scale=action_scale,
+            state_tol=th.freeze_state_tol,
+            action_eps=th.freeze_action_eps,
+            response_frames=round(th.freeze_response_s * fps),
+        )
+        if data.action is None:
+            verdicts["L006"] = Verdict.SKIP
+        else:
+            verdicts["L006"] = Verdict.FLAG if freezes else Verdict.PASS
+        for fz in freezes:
+            findings.append(
+                _finding(
+                    "L006",
+                    f"state frozen for {fz.n_frames / fps:.2f} s from t={fz.start_row / fps:.2f} s "
+                    f"while the action moved {fz.action_travel:.0%} of joint range",
+                    episode=ep,
+                    details={
+                        "start_s": round(fz.start_row / fps, 3),
+                        "duration_s": round(fz.n_frames / fps, 3),
+                        "action_travel": round(fz.action_travel, 4),
+                    },
+                )
+            )
+    else:
+        verdicts["L005"] = verdicts["L006"] = Verdict.SKIP
+
+    return EpisodeResult(
+        episode_index=ep,
+        length=length,
+        duration_s=n_rows / fps,
+        tasks=tasks,
+        verdicts=verdicts,
+        findings=tuple(findings),
+        lags=lags,
+        video_frames={v.camera: v.n_frames for v in videos},
+        state_energy=state_energy,
+        video_energy={v.camera: v.energy for v in videos},
+        thumbnails={v.camera: v.thumbnail_jpeg for v in videos if v.thumbnail_jpeg},
+        idle_head_s=idle_head_s,
+        idle_tail_s=idle_tail_s,
+    )
+
+
+def finalize_desync(
+    results: Sequence[EpisodeResult], *, fps: float, thresholds: Thresholds
+) -> tuple[list[EpisodeResult], list[Finding]]:
+    """Dataset-level L004: per-camera typical lag, systematic offset, per-episode flags."""
+    th = thresholds
+    cameras = sorted({c for r in results for c in r.lags})
+    summaries: dict[str, desync.DatasetLagSummary] = {}
+    dataset_findings: list[Finding] = []
+    for cam in cameras:
+        confident = [
+            r.lags[cam].lag_frames for r in results if cam in r.lags and r.lags[cam].confident
+        ]
+        summaries[cam] = desync.summarize_lags(
+            confident,
+            max_lag_frames=th.desync_max_lag_frames,
+            min_confident=th.desync_min_confident,
+        )
+        s = summaries[cam]
+        if s.systematic:
+            dataset_findings.append(
+                _finding(
+                    "L004",
+                    f"{cam}: systematic offset, typical lag {s.mode_frames:+.2f} frames "
+                    f"({s.mode_frames / fps * 1e3:+.0f} ms) over {s.n_confident} episodes. "
+                    "Fix the recording setup; `fix` keeps episodes that only show this offset.",
+                    camera=cam,
+                    details={
+                        "typical_lag_frames": round(s.mode_frames, 3),
+                        "median_lag_frames": round(s.median_frames, 3),
+                        "mad_frames": round(s.mad_frames, 3),
+                        "n_confident": s.n_confident,
+                        "systematic": True,
+                    },
+                )
+            )
+    out: list[EpisodeResult] = []
+    for r in results:
+        if not r.lags:
+            out.append(r)
+            continue
+        per_cam: list[Verdict] = []
+        new_findings = list(r.findings)
+        for cam, est in r.lags.items():
+            j = desync.judge_lag(
+                est,
+                summaries[cam],
+                max_lag_frames=th.desync_max_lag_frames,
+                robust_z=th.desync_robust_z,
+                mad_floor_frames=th.desync_mad_floor_frames,
+                min_confident=th.desync_min_confident,
+            )
+            per_cam.append(
+                Verdict.UNKNOWN if j.unknown else (Verdict.FLAG if j.flagged else Verdict.PASS)
+            )
+            if j.flagged:
+                note = (
+                    f", the camera's systematic offset ({summaries[cam].mode_frames:+.2f})"
+                    if j.explained
+                    else ""
+                )
+                new_findings.append(
+                    _finding(
+                        "L004",
+                        f"{cam}: video lags state by {est.lag_frames:+.2f} frames "
+                        f"({est.lag_frames / fps * 1e3:+.0f} ms){note}, peak {est.peak:.2f}",
+                        episode=r.episode_index,
+                        camera=cam,
+                        details={
+                            "lag_frames": round(est.lag_frames, 3),
+                            "lag_ms": round(est.lag_frames / fps * 1e3, 1),
+                            "deviation_frames": round(j.deviation_frames, 3),
+                            "explained_by_systematic_offset": j.explained,
+                            "robust_z": round(j.robust_z, 2),
+                            "peak": round(est.peak, 3),
+                            "prominence": round(est.prominence, 3),
+                        },
+                    )
+                )
+        verdicts = dict(r.verdicts)
+        verdicts["L004"] = worst(per_cam)
+        out.append(dataclasses.replace(r, verdicts=verdicts, findings=tuple(new_findings)))
+    return out, dataset_findings
+
+
+def check_stats(
+    stored: dict[str, dict[str, FloatArray]],
+    recomputed: dict[str, dict[str, FloatArray]],
+    *,
+    thresholds: Thresholds,
+) -> tuple[Verdict, list[Finding], StatsComparison]:
+    """L013: stored meta/stats.json vs statistics recomputed from the data."""
+    if not stored:
+        f = _finding("L013", "meta/stats.json is missing or empty")
+        return Verdict.FLAG, [f], StatsComparison((), math.inf, 0)
+    cmp = compare_stats(stored, recomputed, rel_tol=thresholds.stats_rel_tol)
+    if not cmp.mismatches and not cmp.count_mismatch and not cmp.missing_features:
+        return Verdict.PASS, [], cmp
+    parts = []
+    if cmp.mismatches:
+        m = cmp.mismatches[0]
+        parts.append(
+            f"{len(cmp.mismatches)} value(s) off by > {thresholds.stats_rel_tol:.0%}; worst "
+            f"{m.feature}.{m.stat}[{m.dim}] stored {m.stored:.4g} vs data {m.recomputed:.4g} "
+            f"({m.rel_diff:.1%})"
+        )
+    if cmp.count_mismatch:
+        parts.append(f"frame count differs for {', '.join(cmp.count_mismatch)}")
+    if cmp.missing_features:
+        parts.append(f"no stats for {', '.join(cmp.missing_features)}")
+    finding = _finding(
+        "L013",
+        "; ".join(parts) + ". Recompute with `demo-lint fix --recompute-stats`.",
+        details={
+            "n_mismatches": len(cmp.mismatches),
+            "worst_rel_diff": round(cmp.worst_rel_diff, 5)
+            if np.isfinite(cmp.worst_rel_diff)
+            else None,
+            "count_mismatch": ",".join(cmp.count_mismatch),
+            "missing": ",".join(cmp.missing_features),
+        },
+    )
+    return Verdict.FLAG, [finding], cmp

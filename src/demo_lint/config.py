@@ -1,0 +1,52 @@
+"""Settings objects and loading. No business logic."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from demo_lint.errors import DemoLintError
+from demo_lint.types import Thresholds
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    workers: int = 0  # 0: one per CPU core
+    backend: str = "auto"  # "python", "rust" or "auto" (rust when demo_lint_core is importable)
+    thumbnails: bool = True
+    hub_cache: Path | None = None  # where Hub datasets are downloaded; None: HF default cache
+
+    @classmethod
+    def load(cls, path: Path | None = None, **overrides: object) -> Settings:
+        """Defaults, then the [thresholds]/[run] tables of a TOML file, then non-None overrides."""
+        data: dict[str, object] = {}
+        if path is not None:
+            data = tomllib.loads(path.read_text())
+        thr_table = data.get("thresholds", {})
+        run_table = data.get("run", {})
+        if not isinstance(thr_table, dict) or not isinstance(run_table, dict):
+            raise DemoLintError(f"{path}: [thresholds] and [run] must be tables")
+        known = {f.name for f in dataclasses.fields(Thresholds)}
+        unknown = set(thr_table) - known
+        if unknown:
+            raise DemoLintError(f"{path}: unknown thresholds {sorted(unknown)}")
+        thresholds = Thresholds(**thr_table)
+        env_cache = os.environ.get("DEMO_LINT_HUB_CACHE")
+        values: dict[str, object] = {
+            "thresholds": thresholds,
+            "workers": int(run_table.get("workers", 0)),
+            "backend": str(run_table.get("backend", "auto")),
+            "thumbnails": bool(run_table.get("thumbnails", True)),
+            "hub_cache": Path(env_cache) if env_cache else None,
+        }
+        values.update({k: v for k, v in overrides.items() if v is not None})
+        if values["backend"] not in {"python", "rust", "auto"}:
+            raise DemoLintError(f"backend must be python, rust or auto, got {values['backend']!r}")
+        return cls(**values)  # type: ignore[arg-type]
+
+    def resolved_workers(self) -> int:
+        return self.workers if self.workers > 0 else max(1, os.cpu_count() or 1)

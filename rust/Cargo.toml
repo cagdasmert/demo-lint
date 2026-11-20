@@ -1,0 +1,19 @@
+[package]
+name = "demo-lint-core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust signal kernels for demo-lint (motion energy, NCC lag, timestamp/idle/freeze checks)"
+license = "MIT"
+
+[lib]
+name = "demo_lint_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
+numpy = "0.30"
+rayon = "1.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
