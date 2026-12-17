@@ -266,7 +266,7 @@ def finalize_desync(
                     "L004",
                     f"{cam}: systematic offset, typical lag {s.mode_frames:+.2f} frames "
                     f"({s.mode_frames / fps * 1e3:+.0f} ms) over {s.n_confident} episodes. "
-                    "Fix the recording setup; `fix` keeps episodes that only show this offset.",
+                    "`demo-lint realign` shifts it out; `fix` keeps episodes that only show it.",
                     camera=cam,
                     details={
                         "typical_lag_frames": round(s.mode_frames, 3),

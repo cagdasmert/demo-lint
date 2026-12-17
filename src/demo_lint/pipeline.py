@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
 from demo_lint.core import checks, synthetic
+from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
     DATASET_FAULTS,
@@ -257,7 +258,15 @@ def inject(
     state_key = out_meta.state_key
     if state_key is None:
         raise DemoLintError("dataset has no observation.state; cannot inject faults")
-    lengths, per_episode_cols = _rewrite_data(out_meta, assignment, state_key)
+
+    def corrupt(ep: int, cols: dict[str, FloatArray]) -> dict[str, FloatArray] | None:
+        if ep not in assignment:
+            return None
+        return apply_fault(
+            cols, assignment[ep], fps=meta.fps, state_key=state_key, action_key=meta.action_key
+        )
+
+    lengths, per_episode_cols = _rewrite_data(out_meta, corrupt)
     _rewrite_episode_meta(out_meta, lengths, per_episode_cols)
     final = load_meta(out)
     stats = recompute_stats(final, include_bookkeeping=True)
@@ -303,10 +312,14 @@ def inject(
     return manifest
 
 
+EpisodeTransform = Callable[[int, dict[str, FloatArray]], dict[str, FloatArray] | None]
+
+
 def _rewrite_data(
-    meta: DatasetMeta, assignment: dict[int, FaultSpec], state_key: str
+    meta: DatasetMeta, transform: EpisodeTransform
 ) -> tuple[dict[int, int], dict[int, dict[str, FloatArray]]]:
-    """Apply faults inside every data file; renumber frame_index and the global index."""
+    """Rewrite every data file with `transform(episode, columns)` (None: episode unchanged);
+    renumber frame_index and the global index. Returns lengths and the changed episodes."""
     dtypes = {k: f.dtype for k, f in meta.features.items()}
     by_file: dict[Path, list[EpisodeMeta]] = {}
     for e in meta.episodes:
@@ -323,14 +336,9 @@ def _rewrite_data(
             cols = {
                 n: column_to_numpy(table.column(n).take(pa.array(rows))) for n in table.column_names
             }
-            if e.episode_index in assignment:
-                cols = apply_fault(
-                    cols,
-                    assignment[e.episode_index],
-                    fps=meta.fps,
-                    state_key=state_key,
-                    action_key=meta.action_key,
-                )
+            new = transform(e.episode_index, cols)
+            if new is not None:
+                cols = new
                 changed[e.episode_index] = cols
             t = cols["timestamp"].shape[0]
             cols["frame_index"] = np.arange(t, dtype=np.float64)
@@ -343,10 +351,14 @@ def _rewrite_data(
 
 
 def _rewrite_episode_meta(
-    meta: DatasetMeta, lengths: dict[int, int], changed: dict[int, dict[str, FloatArray]]
+    meta: DatasetMeta,
+    lengths: dict[int, int],
+    changed: dict[int, dict[str, FloatArray]],
+    videos: dict[int, dict[str, tuple[float, float]]] | None = None,
 ) -> None:
-    """Update length / dataset_from_index / dataset_to_index (and numeric per-episode stats of
-    corrupted episodes) in every meta/episodes file."""
+    """Update length / dataset_from_index / dataset_to_index, numeric per-episode stats of
+    changed episodes, and (from `videos`: episode -> camera -> (from_s, to_s)) video segment
+    bounds in every meta/episodes file."""
     files = sorted((meta.root / "meta" / "episodes").glob("chunk-*/file-*.parquet"))
     start = 0
     starts: dict[int, int] = {}
@@ -379,10 +391,128 @@ def _rewrite_episode_meta(
                             [int(x) for x in v] if stat == "count" else [float(x) for x in v]
                         )
             updates[name] = values
+        for cam in meta.video_keys:
+            for bound, col in (
+                (0, f"videos/{cam}/from_timestamp"),
+                (1, f"videos/{cam}/to_timestamp"),
+            ):
+                if not videos or col not in table.column_names:
+                    continue
+                vals = table.column(col).to_pylist()
+                for i, e in enumerate(eps):
+                    if e in videos and cam in videos[e]:
+                        vals[i] = float(videos[e][cam][bound])
+                updates[col] = vals
         for name, values in updates.items():
             i = table.column_names.index(name)
             table = table.set_column(i, name, pa.array(values, type=table.schema.field(name).type))
         v3_writer.write_parquet(f, table)
+
+
+# --------------------------------------------------------------------------------------------
+# realign: undo a camera's systematic offset instead of dropping its episodes
+# --------------------------------------------------------------------------------------------
+
+REALIGN_MANIFEST = "demo_lint_realign.json"
+
+
+def offsets_from_report(data: dict[str, Any]) -> dict[str, float]:
+    """camera -> typical lag (frames) of every camera report.json calls systematically offset."""
+    out: dict[str, float] = {}
+    for f in data["findings"]:
+        d = f.get("details") or {}
+        if f["check"] == "L004" and f.get("episode") is None and d.get("systematic"):
+            out[str(f["camera"])] = float(d["typical_lag_frames"])
+    return out
+
+
+def plan_realign(
+    meta: DatasetMeta, offsets: dict[str, float], *, min_frames: int = 1
+) -> tuple[dict[str, int], dict[int, realign_core.EpisodeRealign]]:
+    """Whole-frame shift per camera and the per-episode trims and segment bounds it implies."""
+    unknown = sorted(set(offsets) - set(meta.video_keys))
+    if unknown:
+        raise DemoLintError(f"no such camera(s): {', '.join(unknown)}")
+    shifts = realign_core.round_shifts(offsets, min_frames=min_frames)
+    plans = {
+        e.episode_index: realign_core.plan_episode(
+            e.episode_index,
+            e.length,
+            {cam: (seg.from_s, seg.to_s) for cam, seg in e.videos.items()},
+            shifts,
+            meta.fps,
+        )
+        for e in meta.episodes
+    }
+    return shifts, plans
+
+
+def realign(
+    src: Path, out: Path, offsets: dict[str, float], *, min_frames: int = 1
+) -> dict[str, Any]:
+    """Copy `src` to `out` with each camera in `offsets` (camera -> lag in frames, + = video
+    late) moved by the nearest whole frame. Only metadata and data rows change: video files are
+    copied byte for byte. Rows whose video frame would fall outside the episode are trimmed.
+    Returns the manifest (also written to out/demo_lint_realign.json). The source is untouched.
+    """
+    if out.exists() and any(out.iterdir()):
+        raise DemoLintError(f"{out} exists and is not empty")
+    if out.resolve() == src.resolve():
+        raise DemoLintError("--out must differ from the source dataset")
+    meta = load_meta(src)
+    shifts, plans = plan_realign(meta, offsets, min_frames=min_frames)
+    if not shifts:
+        raise DemoLintError("no camera offset rounds to a whole frame; nothing to realign")
+    shutil.copytree(
+        src, out, ignore=shutil.ignore_patterns(".cache", MANIFEST_NAME, REALIGN_MANIFEST)
+    )
+    out_meta = load_meta(out)
+
+    def trim(ep: int, cols: dict[str, FloatArray]) -> dict[str, FloatArray] | None:
+        p = plans[ep]
+        if not p.changed or (p.head == 0 and p.tail == 0):
+            return None
+        return realign_core.trim_rows(cols, p.head, p.tail, meta.fps)
+
+    lengths, changed = _rewrite_data(out_meta, trim)
+    videos = {ep: p.videos for ep, p in plans.items() if p.changed}
+    _rewrite_episode_meta(out_meta, lengths, changed, videos)
+    final = load_meta(out)
+    stats = recompute_stats(final, include_bookkeeping=True)
+    merged = {k: v for k, v in meta.stats.items() if k not in stats}  # keep image stats
+    merged.update(stats)
+    v3_writer.write_stats(out, merged)
+    info_path = out / "meta" / "info.json"
+    info = json.loads(info_path.read_text())
+    info["total_frames"] = int(sum(lengths.values()))
+    v3_writer.write_json(info_path, info)
+
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "source": str(src),
+        "fps": meta.fps,
+        "cameras": {
+            cam: {
+                "measured_lag_frames": round(offsets[cam], 3),
+                "shift_frames": k,
+                "shift_ms": round(1e3 * k / meta.fps, 1),
+                "residual_frames": round(offsets[cam] - k, 3),
+            }
+            for cam, k in shifts.items()
+        },
+        "frames_before": meta.total_frames,
+        "frames_after": info["total_frames"],
+        "episodes": [
+            {"episode": ep, "trim_head": p.head, "trim_tail": p.tail}
+            for ep, p in sorted(plans.items())
+            if p.changed
+        ],
+        "skipped": [
+            {"episode": ep, "reason": p.skipped} for ep, p in sorted(plans.items()) if p.skipped
+        ],
+    }
+    v3_writer.write_json(out / REALIGN_MANIFEST, manifest)
+    return manifest
 
 
 # --------------------------------------------------------------------------------------------

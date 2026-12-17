@@ -1,4 +1,4 @@
-"""Command-line entrypoint: demo-lint check | review | inject | fix | score."""
+"""Command-line entrypoint: demo-lint check | review | realign | inject | fix | score."""
 
 from __future__ import annotations
 
@@ -19,13 +19,17 @@ from demo_lint.io.hub import resolve_source
 from demo_lint.io.json_report import read_json_report, write_json_report
 from demo_lint.pipeline import (
     MANIFEST_NAME,
+    REALIGN_MANIFEST,
     FixPlan,
     apply_decisions,
     fix,
     inject,
     lint,
+    offsets_from_report,
     plan_fix,
     plan_fix_from_report,
+    plan_realign,
+    realign,
     recording_seconds,
     score,
 )
@@ -104,6 +108,28 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--workers", type=int, default=None)
     r.add_argument("--backend", choices=["auto", "python", "rust"], default=None)
     r.set_defaults(func=cmd_review)
+
+    a = sub.add_parser(
+        "realign",
+        help="write a copy with each camera's systematic offset shifted out (no re-encoding)",
+    )
+    a.add_argument("dataset")
+    a.add_argument("--out", type=Path, required=True)
+    a.add_argument(
+        "--report", type=Path, default=None, help="take offsets from this report.json (else lint)"
+    )
+    a.add_argument(
+        "--offset",
+        action="append",
+        default=[],
+        metavar="CAMERA=FRAMES",
+        help="lag to remove, e.g. wrist=2 (repeatable; overrides the report; + = video late)",
+    )
+    a.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    a.add_argument("--config", type=Path)
+    a.add_argument("--workers", type=int, default=None)
+    a.add_argument("--backend", choices=["auto", "python", "rust"], default=None)
+    a.set_defaults(func=cmd_realign)
 
     i = sub.add_parser("inject", help="write a copy of a clean dataset with known faults")
     i.add_argument("dataset")
@@ -304,6 +330,82 @@ def cmd_review(args: argparse.Namespace) -> int:
         httpd.server_close()
     print(f"{len(decisions.episodes)} decision(s) in {path}")
     return EXIT_OK
+
+
+def _parse_offsets(specs: list[str], cameras: tuple[str, ...]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for spec in specs:
+        name, sep, value = spec.partition("=")
+        matches = [c for c in cameras if name in (c, c.split(".")[-1])]
+        if not sep or len(matches) != 1:
+            raise DemoLintError(
+                f"--offset {spec!r}: want CAMERA=FRAMES with CAMERA one of "
+                + ", ".join(c.split(".")[-1] for c in cameras)
+            )
+        try:
+            out[matches[0]] = float(value)
+        except ValueError:
+            raise DemoLintError(f"--offset {spec!r}: {value!r} is not a number") from None
+    return out
+
+
+def cmd_realign(args: argparse.Namespace) -> int:
+    from demo_lint.io.json_report import report_to_dict
+
+    settings = Settings.load(
+        args.config, workers=args.workers, backend=args.backend, thumbnails=False
+    )
+    root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
+    meta = load_meta(root)
+    offsets: dict[str, float] = {}
+    if args.report or not args.offset:
+        if args.report:
+            data = read_json_report(args.report)
+        else:
+            print("no --report or --offset given: linting to measure the offsets")
+            data = report_to_dict(lint(root, settings, source=args.dataset))
+        offsets = offsets_from_report(data)
+    offsets.update(_parse_offsets(args.offset, meta.video_keys))
+    if not offsets:
+        print("no camera has a systematic offset; nothing to realign")
+        return EXIT_OK
+    shifts, plans = plan_realign(meta, offsets)
+    fps = meta.fps
+    for cam, lag in sorted(offsets.items()):
+        k = shifts.get(cam, 0)
+        print(
+            f"  {cam}: measured {lag:+.2f} frames -> shift {k:+d} frames ({1e3 * k / fps:+.0f} ms),"
+            f" residual {lag - k:+.2f}"
+        )
+    if not shifts:
+        print("every offset rounds to 0 frames; nothing to realign")
+        return EXIT_OK
+    trimmed = sum(p.head + p.tail for p in plans.values() if p.changed)
+    skipped = [p for p in plans.values() if p.skipped]
+    heads = {p.head for p in plans.values() if p.changed}
+    tails = {p.tail for p in plans.values() if p.changed}
+    print(
+        f"{sum(p.changed for p in plans.values())} episode(s) realigned, "
+        f"{trimmed} edge frame(s) trimmed in all (head {_span(heads)}, tail {_span(tails)}"
+        " per episode); video files are copied unchanged"
+    )
+    for p in skipped:
+        print(f"  episode {p.episode_index:4d} left as is: {p.skipped}")
+    if args.dry_run:
+        return EXIT_OK
+    realign(root, args.out, offsets)
+    print(
+        f"wrote {args.out} and {args.out / REALIGN_MANIFEST}\n"
+        f"check it: demo-lint check {args.out} --out <dir>"
+    )
+    return EXIT_OK
+
+
+def _span(values: set[int]) -> str:
+    if not values:
+        return "0"
+    lo, hi = min(values), max(values)
+    return str(lo) if lo == hi else f"{lo}-{hi}"
 
 
 def cmd_score(args: argparse.Namespace) -> int:

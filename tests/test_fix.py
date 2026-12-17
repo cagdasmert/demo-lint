@@ -52,3 +52,36 @@ def test_fix_drops_flagged_episodes_via_lerobot(multi_dataset: Path, tmp_path: P
 
     after = lint(out, Settings.load(workers=4, thumbnails=False))
     assert not [f for f in after.findings if f.check in ("L001", "L002", "L003", "L006", "L013")]
+
+
+@pytest.mark.slow
+def test_realigned_dataset_decodes_shifted_frames_in_lerobot(
+    multi_dataset: Path, tmp_path: Path
+) -> None:
+    """LeRobot decodes by exact timestamp: realigned rows must land on frames, row j of a camera
+    shifted by k must show the source's frame j + k, and no row may read another episode."""
+    pytest.importorskip("lerobot.datasets.dataset_tools", reason="needs demo-lint[fix]")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from demo_lint.pipeline import realign
+
+    cam = "observation.images.front"
+    out = tmp_path / "realigned"
+    realign(multi_dataset, out, {cam: 2.0})
+    src = LeRobotDataset("local/src", root=multi_dataset)
+    dst = LeRobotDataset("local/dst", root=out)
+    assert dst.num_episodes == src.num_episodes
+    assert dst.num_frames == src.num_frames - 2 * src.num_episodes
+    for ep in range(dst.num_episodes):
+        s0 = src.meta.episodes[ep]["dataset_from_index"]
+        d0, d1 = (
+            dst.meta.episodes[ep]["dataset_from_index"],
+            dst.meta.episodes[ep]["dataset_to_index"],
+        )
+        for j in (0, d1 - d0 - 1):
+            got, want, same = dst[d0 + j], src[s0 + j + 2], src[s0 + j]
+            assert int(got["episode_index"]) == ep
+            assert (got[cam] - want[cam]).abs().max().item() == 0.0
+            wrist = "observation.images.wrist"
+            assert (got[wrist] - same[wrist]).abs().max().item() == 0.0
+            assert (got["observation.state"] - same["observation.state"]).abs().max().item() == 0.0
