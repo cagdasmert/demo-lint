@@ -253,7 +253,7 @@ def inject(
         for ep in order[i * k : (i + 1) * k]:
             assignment[ep] = f
 
-    shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", MANIFEST_NAME))
+    shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", *EDIT_MANIFESTS))
     out_meta = load_meta(out)
     state_key = out_meta.state_key
     if state_key is None:
@@ -414,6 +414,8 @@ def _rewrite_episode_meta(
 # --------------------------------------------------------------------------------------------
 
 REALIGN_MANIFEST = "demo_lint_realign.json"
+TRIM_MANIFEST = "demo_lint_trim.json"
+EDIT_MANIFESTS = (MANIFEST_NAME, REALIGN_MANIFEST, TRIM_MANIFEST)
 
 
 def offsets_from_report(data: dict[str, Any]) -> dict[str, float]:
@@ -428,7 +430,7 @@ def offsets_from_report(data: dict[str, Any]) -> dict[str, float]:
 
 def plan_realign(
     meta: DatasetMeta, offsets: dict[str, float], *, min_frames: int = 1
-) -> tuple[dict[str, int], dict[int, realign_core.EpisodeRealign]]:
+) -> tuple[dict[str, int], dict[int, realign_core.EpisodeEdit]]:
     """Whole-frame shift per camera and the per-episode trims and segment bounds it implies."""
     unknown = sorted(set(offsets) - set(meta.video_keys))
     if unknown:
@@ -447,34 +449,29 @@ def plan_realign(
     return shifts, plans
 
 
-def realign(
-    src: Path, out: Path, offsets: dict[str, float], *, min_frames: int = 1
-) -> dict[str, Any]:
-    """Copy `src` to `out` with each camera in `offsets` (camera -> lag in frames, + = video
-    late) moved by the nearest whole frame. Only metadata and data rows change: video files are
-    copied byte for byte. Rows whose video frame would fall outside the episode are trimmed.
-    Returns the manifest (also written to out/demo_lint_realign.json). The source is untouched.
-    """
+def _check_out(src: Path, out: Path) -> None:
     if out.exists() and any(out.iterdir()):
         raise DemoLintError(f"{out} exists and is not empty")
     if out.resolve() == src.resolve():
         raise DemoLintError("--out must differ from the source dataset")
-    meta = load_meta(src)
-    shifts, plans = plan_realign(meta, offsets, min_frames=min_frames)
-    if not shifts:
-        raise DemoLintError("no camera offset rounds to a whole frame; nothing to realign")
-    shutil.copytree(
-        src, out, ignore=shutil.ignore_patterns(".cache", MANIFEST_NAME, REALIGN_MANIFEST)
-    )
+
+
+def _write_edge_edits(
+    src: Path, meta: DatasetMeta, out: Path, plans: dict[int, realign_core.EpisodeEdit]
+) -> int:
+    """Copy `src` to `out` and apply the per-episode edge edits: drop rows, move video segment
+    bounds, recompute index / per-episode stats / stats.json / total_frames. Video files are
+    copied byte for byte. Returns the new total frame count."""
+    shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", *EDIT_MANIFESTS))
     out_meta = load_meta(out)
 
-    def trim(ep: int, cols: dict[str, FloatArray]) -> dict[str, FloatArray] | None:
-        p = plans[ep]
-        if not p.changed or (p.head == 0 and p.tail == 0):
+    def cut(ep: int, cols: dict[str, FloatArray]) -> dict[str, FloatArray] | None:
+        p = plans.get(ep)
+        if p is None or not p.changed or (p.head == 0 and p.tail == 0):
             return None
         return realign_core.trim_rows(cols, p.head, p.tail, meta.fps)
 
-    lengths, changed = _rewrite_data(out_meta, trim)
+    lengths, changed = _rewrite_data(out_meta, cut)
     videos = {ep: p.videos for ep, p in plans.items() if p.changed}
     _rewrite_episode_meta(out_meta, lengths, changed, videos)
     final = load_meta(out)
@@ -486,6 +483,23 @@ def realign(
     info = json.loads(info_path.read_text())
     info["total_frames"] = int(sum(lengths.values()))
     v3_writer.write_json(info_path, info)
+    return int(info["total_frames"])
+
+
+def realign(
+    src: Path, out: Path, offsets: dict[str, float], *, min_frames: int = 1
+) -> dict[str, Any]:
+    """Copy `src` to `out` with each camera in `offsets` (camera -> lag in frames, + = video
+    late) moved by the nearest whole frame. Only metadata and data rows change: video files are
+    copied byte for byte. Rows whose video frame would fall outside the episode are trimmed.
+    Returns the manifest (also written to out/demo_lint_realign.json). The source is untouched.
+    """
+    _check_out(src, out)
+    meta = load_meta(src)
+    shifts, plans = plan_realign(meta, offsets, min_frames=min_frames)
+    if not shifts:
+        raise DemoLintError("no camera offset rounds to a whole frame; nothing to realign")
+    total_frames = _write_edge_edits(src, meta, out, plans)
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -501,7 +515,7 @@ def realign(
             for cam, k in shifts.items()
         },
         "frames_before": meta.total_frames,
-        "frames_after": info["total_frames"],
+        "frames_after": total_frames,
         "episodes": [
             {"episode": ep, "trim_head": p.head, "trim_tail": p.tail}
             for ep, p in sorted(plans.items())
@@ -512,6 +526,87 @@ def realign(
         ],
     }
     v3_writer.write_json(out / REALIGN_MANIFEST, manifest)
+    return manifest
+
+
+def idle_from_report(data: dict[str, Any]) -> dict[int, tuple[int, int]]:
+    """episode -> (idle head, idle tail) frames over the L005 threshold, from report.json."""
+    out: dict[int, tuple[int, int]] = {}
+    for f in data["findings"]:
+        if f["check"] == "L005" and f.get("episode") is not None:
+            d = f.get("details") or {}
+            out[int(f["episode"])] = (
+                int(d.get("trim_head_frames") or 0),
+                int(d.get("trim_tail_frames") or 0),
+            )
+    return out
+
+
+def plan_idle_trim(
+    meta: DatasetMeta, data: dict[str, Any], *, keep_s: float = 0.5
+) -> dict[int, realign_core.EpisodeEdit]:
+    """Per-episode trims that leave `keep_s` of stillness at each flagged idle edge.
+
+    `data` must be the report of this very dataset: its episode lengths are checked.
+    """
+    if keep_s < 0:
+        raise DemoLintError("keep_s must be >= 0")
+    lengths = {int(e["episode_index"]): int(e["length"]) for e in data["episodes"]}
+    stale = [
+        e.episode_index for e in meta.episodes if lengths.get(e.episode_index, e.length) != e.length
+    ]
+    if stale:
+        raise DemoLintError(
+            f"the report does not match this dataset (episode lengths differ: {stale[:5]}); "
+            "run `demo-lint check` on it first"
+        )
+    keep = round(keep_s * meta.fps)
+    idle = idle_from_report(data)
+    plans: dict[int, realign_core.EpisodeEdit] = {}
+    for e in meta.episodes:
+        if e.episode_index not in idle:
+            continue
+        h, t = idle[e.episode_index]
+        plans[e.episode_index] = realign_core.plan_trim(
+            e.episode_index,
+            e.length,
+            {cam: (seg.from_s, seg.to_s) for cam, seg in e.videos.items()},
+            realign_core.idle_cut(h, keep),
+            realign_core.idle_cut(t, keep),
+            meta.fps,
+            min_rows=max(2, 2 * keep),
+        )
+    return plans
+
+
+def trim_idle(src: Path, out: Path, data: dict[str, Any], *, keep_s: float = 0.5) -> dict[str, Any]:
+    """Copy `src` to `out` with each L005-flagged idle head/tail cut down to `keep_s` seconds.
+    Every camera moves with the data, so sync is unchanged; video files are copied byte for
+    byte. `data` is the report.json of `src`. Returns the manifest (also written to
+    out/demo_lint_trim.json). The source is untouched."""
+    _check_out(src, out)
+    meta = load_meta(src)
+    plans = plan_idle_trim(meta, data, keep_s=keep_s)
+    if not any(p.changed for p in plans.values()):
+        raise DemoLintError("no idle head or tail to trim")
+    total_frames = _write_edge_edits(src, meta, out, plans)
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "source": str(src),
+        "fps": meta.fps,
+        "keep_s": keep_s,
+        "frames_before": meta.total_frames,
+        "frames_after": total_frames,
+        "episodes": [
+            {"episode": ep, "trim_head": p.head, "trim_tail": p.tail}
+            for ep, p in sorted(plans.items())
+            if p.changed
+        ],
+        "skipped": [
+            {"episode": ep, "reason": p.skipped} for ep, p in sorted(plans.items()) if p.skipped
+        ],
+    }
+    v3_writer.write_json(out / TRIM_MANIFEST, manifest)
     return manifest
 
 

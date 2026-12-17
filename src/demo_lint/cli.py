@@ -1,4 +1,4 @@
-"""Command-line entrypoint: demo-lint check | review | realign | inject | fix | score."""
+"""Command-line entrypoint: demo-lint check | review | realign | trim | inject | fix | score."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from demo_lint.io.json_report import read_json_report, write_json_report
 from demo_lint.pipeline import (
     MANIFEST_NAME,
     REALIGN_MANIFEST,
+    TRIM_MANIFEST,
     FixPlan,
     apply_decisions,
     fix,
@@ -28,10 +29,12 @@ from demo_lint.pipeline import (
     offsets_from_report,
     plan_fix,
     plan_fix_from_report,
+    plan_idle_trim,
     plan_realign,
     realign,
     recording_seconds,
     score,
+    trim_idle,
 )
 from demo_lint.types import CHECKS, Report, Severity, Verdict
 
@@ -130,6 +133,26 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--workers", type=int, default=None)
     a.add_argument("--backend", choices=["auto", "python", "rust"], default=None)
     a.set_defaults(func=cmd_realign)
+
+    t = sub.add_parser(
+        "trim", help="write a copy with idle heads/tails (L005) cut down, sync unchanged"
+    )
+    t.add_argument("dataset")
+    t.add_argument("--out", type=Path, required=True)
+    t.add_argument(
+        "--report", type=Path, default=None, help="report.json of this dataset (else lint)"
+    )
+    t.add_argument(
+        "--keep-s",
+        type=float,
+        default=0.5,
+        help="seconds of stillness left at each trimmed edge (default 0.5)",
+    )
+    t.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    t.add_argument("--config", type=Path)
+    t.add_argument("--workers", type=int, default=None)
+    t.add_argument("--backend", choices=["auto", "python", "rust"], default=None)
+    t.set_defaults(func=cmd_trim)
 
     i = sub.add_parser("inject", help="write a copy of a clean dataset with known faults")
     i.add_argument("dataset")
@@ -396,6 +419,45 @@ def cmd_realign(args: argparse.Namespace) -> int:
     realign(root, args.out, offsets)
     print(
         f"wrote {args.out} and {args.out / REALIGN_MANIFEST}\n"
+        f"check it: demo-lint check {args.out} --out <dir>"
+    )
+    return EXIT_OK
+
+
+def cmd_trim(args: argparse.Namespace) -> int:
+    from demo_lint.io.json_report import report_to_dict
+
+    settings = Settings.load(
+        args.config, workers=args.workers, backend=args.backend, thumbnails=False
+    )
+    root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
+    meta = load_meta(root)
+    if args.report:
+        data = read_json_report(args.report)
+    else:
+        print("no --report given: linting to find idle heads and tails")
+        data = report_to_dict(lint(root, settings, source=args.dataset))
+    plans = plan_idle_trim(meta, data, keep_s=args.keep_s)
+    fps = meta.fps
+    done = [p for p in plans.values() if p.changed]
+    for p in sorted(done, key=lambda p: p.episode_index):
+        print(
+            f"  episode {p.episode_index:4d}  cut head {p.head / fps:4.1f} s,"
+            f" tail {p.tail / fps:4.1f} s"
+        )
+    for p in sorted(plans.values(), key=lambda p: p.episode_index):
+        if p.skipped:
+            print(f"  episode {p.episode_index:4d}  left as is: {p.skipped} (drop it with fix)")
+    cut = sum(p.head + p.tail for p in done)
+    print(
+        f"{len(done)} episode(s) trimmed, {cut} frame(s) ({cut / fps:.1f} s) cut, keeping "
+        f"{args.keep_s:g} s of stillness at each trimmed edge; video files are copied unchanged"
+    )
+    if not done or args.dry_run:
+        return EXIT_OK
+    trim_idle(root, args.out, data, keep_s=args.keep_s)
+    print(
+        f"wrote {args.out} and {args.out / TRIM_MANIFEST}\n"
         f"check it: demo-lint check {args.out} --out <dir>"
     )
     return EXIT_OK

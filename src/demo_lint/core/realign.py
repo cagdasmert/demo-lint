@@ -1,6 +1,10 @@
-"""Undo a camera's systematic offset by moving where each episode's video segment starts.
+"""Edge edits of an episode: undo a camera's systematic offset, or trim idle head/tail rows.
 
 Depends on: numpy, demo_lint.types.
+
+Both edits drop rows at the episode edges and move where each camera's video segment starts.
+Trimming moves every camera with the data (sync unchanged); realigning moves one camera
+relative to the data.
 
 A lag of +k frames means the video shows the world k frames after `observation.state` does, so
 the video frame for data row t is at video time t + k/fps: the segment's `from_timestamp` moves
@@ -19,7 +23,7 @@ from demo_lint.types import FloatArray
 
 
 @dataclass(frozen=True, slots=True)
-class EpisodeRealign:
+class EpisodeEdit:
     episode_index: int
     head: int  # rows trimmed at the start
     tail: int  # rows trimmed at the end
@@ -45,14 +49,14 @@ def plan_episode(
     fps: float,
     *,
     min_rows: int = 2,
-) -> EpisodeRealign:
+) -> EpisodeEdit:
     """Trim and new segment bounds for one episode.
 
     `segments` maps every camera to its current (from_s, to_s); cameras not in `shifts` move by
     0 frames but still follow the head trim, so all cameras stay aligned with the data.
     """
     if not shifts:
-        return EpisodeRealign(episode_index, 0, 0, {})
+        return EpisodeEdit(episode_index, 0, 0, {})
     ks = {cam: shifts.get(cam, 0) for cam in segments}
     head = max(0, -min(ks.values(), default=0))
     tail = 0
@@ -62,7 +66,7 @@ def plan_episode(
         tail = max(tail, length + ks[cam] - n_video)
     tail = max(0, tail)
     if length - head - tail < min_rows:
-        return EpisodeRealign(
+        return EpisodeEdit(
             episode_index, 0, 0, {}, skipped=f"too short ({length} rows) to trim {head + tail}"
         )
     n = length - head - tail
@@ -70,7 +74,39 @@ def plan_episode(
     for cam, (f0, _) in segments.items():
         start = f0 + (head + ks[cam]) / fps
         videos[cam] = (start, start + n / fps)
-    return EpisodeRealign(episode_index, head, tail, videos)
+    return EpisodeEdit(episode_index, head, tail, videos)
+
+
+def idle_cut(idle_frames: int, keep_frames: int) -> int:
+    """Rows to cut from an idle edge so that `keep_frames` of stillness remain."""
+    return max(0, idle_frames - keep_frames)
+
+
+def plan_trim(
+    episode_index: int,
+    length: int,
+    segments: dict[str, tuple[float, float]],
+    head: int,
+    tail: int,
+    fps: float,
+    *,
+    min_rows: int = 2,
+) -> EpisodeEdit:
+    """Cut `head` and `tail` rows; every camera's segment moves with the data, so the
+    camera/state alignment is exactly what it was."""
+    if head <= 0 and tail <= 0:
+        return EpisodeEdit(episode_index, 0, 0, {})
+    head, tail = max(0, head), max(0, tail)
+    n = length - head - tail
+    if n < min_rows:
+        return EpisodeEdit(
+            episode_index, 0, 0, {}, skipped=f"only {max(n, 0)} row(s) would remain of {length}"
+        )
+    videos = {}
+    for cam, (f0, _) in segments.items():
+        start = f0 + head / fps
+        videos[cam] = (start, start + n / fps)
+    return EpisodeEdit(episode_index, head, tail, videos)
 
 
 def trim_rows(

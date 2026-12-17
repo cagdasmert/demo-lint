@@ -28,6 +28,7 @@ demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseli
 demo-lint fix ./data/my_so101_pick --drop L003,L004,L006 --recompute-stats --out ./data/my_so101_pick_clean
 demo-lint realign ./data/my_so101_pick --report out/report/report.json --out ./aligned  # shift a camera's systematic lag out
 demo-lint review ./data/my_so101_pick --report out/report/report.json   # watch flagged episodes, keep/drop
+demo-lint trim ./aligned --report out/aligned/report.json --out ./trimmed   # cut idle heads/tails to 0.5 s
 demo-lint fix ./data/my_so101_pick --report out/report/report.json --decisions out/report/decisions.json --out ./clean
 ```
 
@@ -44,6 +45,11 @@ Outputs:
   video files are untouched; each episode loses the few edge frames the shift leaves without
   video. Lint the copy again afterwards. Method and real-data results:
   [docs/checks.md](docs/checks.md) (L004).
+- **`demo-lint trim`:** cuts idle heads and tails (L005) down to `--keep-s` (default 0.5 s)
+  instead of dropping the episode. All cameras move with the data, so sync is unchanged; video
+  files are untouched. Episodes with no motion at all are left for `fix` to drop. Judge sync
+  (L004, `realign`, `fix`) on the untrimmed data and trim last; see
+  [docs/checks.md](docs/checks.md) (L005).
 - **`demo-lint review`:** a local page on 127.0.0.1 that plays each flagged episode's
   cameras in sync, starting at the flagged moment. Below the video it draws the joint
   trajectories with a playhead; for L004 a second line marks the state the lagging camera is
@@ -60,13 +66,14 @@ The checks, their methods, thresholds and known false positives are in
 ```
 src/demo_lint/
   types.py        dataclasses, check catalogue, thresholds
-  core/           pure logic: timestamps, stats, desync (L004), realign, stillness (L005/L006),
+  core/           pure logic: timestamps, stats, desync (L004), stillness (L005/L006),
+                  realign (edge edits behind `realign` and `trim`),
                   faults (injector transforms), checks (verdicts/findings), synthetic,
                   rust_kernels (adapter for the optional Rust extension)
   io/             dataset (v3 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
                   json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools),
                   decisions + review_server + review_page.html (`demo-lint review`)
-  pipeline.py     lint, inject, realign, score, fix, make_synthetic_dataset
+  pipeline.py     lint, inject, realign, trim, score, fix, make_synthetic_dataset
   cli.py          argparse entry point
 rust/             demo_lint_core: the same signal kernels in Rust (PyO3 + numpy + rayon)
 bench/            AT-1 (injected corruption) and AT-3 (throughput) scripts; results/

@@ -85,3 +85,35 @@ def test_realigned_dataset_decodes_shifted_frames_in_lerobot(
             wrist = "observation.images.wrist"
             assert (got[wrist] - same[wrist]).abs().max().item() == 0.0
             assert (got["observation.state"] - same["observation.state"]).abs().max().item() == 0.0
+
+
+@pytest.mark.slow
+def test_trimmed_dataset_decodes_the_same_frames_in_lerobot(
+    multi_dataset: Path, tmp_path: Path
+) -> None:
+    """Trimmed row j shows exactly source row j + head on every camera, state and action."""
+    pytest.importorskip("lerobot.datasets.dataset_tools", reason="needs demo-lint[fix]")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from demo_lint.io.json_report import report_to_dict
+    from demo_lint.pipeline import trim_idle
+
+    idle = tmp_path / "idle"
+    inject(multi_dataset, idle, parse_faults("idle:2s"), per_fault=3, seed=4)
+    data = report_to_dict(lint(idle, Settings.load(workers=4, thumbnails=False)))
+    out = tmp_path / "trimmed"
+    m = trim_idle(idle, out, data)
+    src = LeRobotDataset("local/src", root=idle)
+    dst = LeRobotDataset("local/dst", root=out)
+    assert dst.num_frames == m["frames_after"]
+    keys = [*src.meta.video_keys, "observation.state", "action"]
+    for e in m["episodes"]:
+        ep, h = e["episode"], e["trim_head"]
+        s0 = src.meta.episodes[ep]["dataset_from_index"]
+        d0 = dst.meta.episodes[ep]["dataset_from_index"]
+        d1 = dst.meta.episodes[ep]["dataset_to_index"]
+        for j in (0, d1 - d0 - 1):
+            got, want = dst[d0 + j], src[s0 + j + h]
+            assert int(got["episode_index"]) == ep
+            for k in keys:
+                assert (got[k] - want[k]).abs().max().item() == 0.0
