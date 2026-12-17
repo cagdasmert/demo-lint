@@ -1,4 +1,4 @@
-"""Command-line entrypoint: demo-lint check | inject | fix | score."""
+"""Command-line entrypoint: demo-lint check | review | inject | fix | score."""
 
 from __future__ import annotations
 
@@ -19,12 +19,13 @@ from demo_lint.io.hub import resolve_source
 from demo_lint.io.json_report import read_json_report, write_json_report
 from demo_lint.pipeline import (
     MANIFEST_NAME,
-    explained_desync,
+    FixPlan,
+    apply_decisions,
     fix,
     inject,
     lint,
     plan_fix,
-    plan_fix_from_flags,
+    plan_fix_from_report,
     recording_seconds,
     score,
 )
@@ -33,6 +34,7 @@ from demo_lint.types import CHECKS, Report, Severity, Verdict
 log = logging.getLogger("demo_lint")
 
 EXIT_OK, EXIT_FINDINGS, EXIT_USAGE = 0, 1, 2
+DEFAULT_DROP = "L003,L004,L006"
 MARK = {Verdict.PASS: ".", Verdict.FLAG: "X", Verdict.UNKNOWN: "?", Verdict.SKIP: "-"}
 
 
@@ -77,6 +79,32 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--quiet", action="store_true", help="summary only, no per-episode table")
     c.set_defaults(func=cmd_check)
 
+    r = sub.add_parser(
+        "review", help="local page to watch flagged episodes and mark them keep or drop"
+    )
+    r.add_argument("dataset")
+    r.add_argument(
+        "--report", type=Path, default=None, help="report.json from `check` (else lint now)"
+    )
+    r.add_argument(
+        "--decisions",
+        type=Path,
+        default=None,
+        help="where keep/drop verdicts are saved (default: decisions.json next to the report)",
+    )
+    r.add_argument(
+        "--drop",
+        default=DEFAULT_DROP,
+        help="checks `fix` drops by, to show what happens without review",
+    )
+    r.add_argument("--all", action="store_true", help="queue every episode, not only flagged ones")
+    r.add_argument("--port", type=int, default=8766)
+    r.add_argument("--no-open", action="store_true", help="do not open a browser")
+    r.add_argument("--config", type=Path)
+    r.add_argument("--workers", type=int, default=None)
+    r.add_argument("--backend", choices=["auto", "python", "rust"], default=None)
+    r.set_defaults(func=cmd_review)
+
     i = sub.add_parser("inject", help="write a copy of a clean dataset with known faults")
     i.add_argument("dataset")
     i.add_argument(
@@ -98,8 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("dataset")
     f.add_argument(
         "--drop",
-        default="L003,L004,L006",
-        help="checks whose flagged episodes are removed (default L003,L004,L006)",
+        default=DEFAULT_DROP,
+        help=f"checks whose flagged episodes are removed (default {DEFAULT_DROP})",
     )
     f.add_argument(
         "--recompute-stats",
@@ -112,6 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="reuse this report.json's flags instead of linting again",
+    )
+    f.add_argument(
+        "--decisions",
+        type=Path,
+        default=None,
+        help="decisions.json from `review`: keep/drop verdicts override the automatic plan",
     )
     f.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     f.add_argument("--config", type=Path)
@@ -190,18 +224,14 @@ def cmd_fix(args: argparse.Namespace) -> int:
         args.config, workers=args.workers, backend=args.backend, thumbnails=False
     )
     root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
-    checks = [c.strip().upper() for c in args.drop.split(",") if c.strip()]
+    checks = _drop_checks(args.drop)
+    total = len(load_meta(root).episodes)
     if args.report:
-        data = read_json_report(args.report)
-        findings = [(f["episode"], f["check"], f["details"]) for f in data["findings"]]
-        plan = plan_fix_from_flags(
-            data["summary"]["episodes_flagged"],
-            len(load_meta(root).episodes),
-            checks,
-            keep=explained_desync(findings),
-        )
+        plan = plan_fix_from_report(read_json_report(args.report), total, checks)
     else:
         plan = plan_fix(lint(root, settings, source=args.dataset), checks)
+    if args.decisions:
+        plan = _with_decisions(plan, args.decisions, total)
     for ep, why in sorted(plan.drop.items()):
         print(f"  drop episode {ep:4d}  ({', '.join(why)})")
     print(
@@ -212,6 +242,67 @@ def cmd_fix(args: argparse.Namespace) -> int:
         return EXIT_OK
     fix(root, args.out, plan, recompute=args.recompute_stats)
     print(f"wrote {args.out}")
+    return EXIT_OK
+
+
+def _drop_checks(spec: str) -> list[str]:
+    return [c.strip().upper() for c in spec.split(",") if c.strip()]
+
+
+def _with_decisions(plan: FixPlan, path: Path, total: int) -> FixPlan:
+    from demo_lint.io.decisions import read_decisions
+
+    choices = read_decisions(path).choices()
+    after = apply_decisions(plan, choices, total)
+    rescued = sorted(set(plan.drop) - set(after.drop))
+    added = sorted(set(after.drop) - set(plan.drop))
+    print(
+        f"{len(choices)} reviewer decision(s) from {path}: {len(rescued)} kept that the checks"
+        f" would drop, {len(added)} dropped that the checks would keep"
+    )
+    return after
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    import webbrowser
+
+    from demo_lint.io.decisions import load_or_new
+    from demo_lint.io.json_report import report_to_dict
+    from demo_lint.io.review_server import ReviewApp, build_queue, serve
+
+    settings = Settings.load(
+        args.config, workers=args.workers, backend=args.backend, thumbnails=False
+    )
+    root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
+    meta = load_meta(root)
+    if args.report:
+        data = read_json_report(args.report)
+    else:
+        print("no --report given: linting first")
+        data = report_to_dict(lint(root, settings, source=args.dataset))
+    plan = plan_fix_from_report(data, len(meta.episodes), _drop_checks(args.drop))
+    path = args.decisions or (args.report.parent if args.report else Path.cwd()) / "decisions.json"
+    decisions = load_or_new(path, dataset=str(args.dataset), report=str(args.report or ""))
+    if decisions.dataset and decisions.dataset != str(args.dataset):
+        log.warning("%s was written for %s, not %s", path, decisions.dataset, args.dataset)
+    queue = build_queue(data, meta, plan.drop, include_all=args.all)
+    app = ReviewApp(meta, data, queue, decisions, path)
+    httpd = serve(app, port=args.port)
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    print(
+        f"reviewing {len(queue)} episode(s) of {args.dataset}; decisions are saved to {path}\n"
+        f"open {url}  (Ctrl-C to stop; then: demo-lint fix {args.dataset} --decisions {path}"
+        f"{' --report ' + str(args.report) if args.report else ''} --out <dir>)"
+    )
+    if not args.no_open:
+        webbrowser.open(url)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        httpd.server_close()
+    print(f"{len(decisions.episodes)} decision(s) in {path}")
     return EXIT_OK
 
 

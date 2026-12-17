@@ -651,6 +651,37 @@ def plan_fix_from_flags(
     return FixPlan({k: tuple(v) for k, v in sorted(drop.items())}, total_episodes - len(drop))
 
 
+def plan_fix_from_report(
+    data: dict[str, Any], total_episodes: int, checks_to_drop: list[str]
+) -> FixPlan:
+    """`plan_fix` for a report.json already loaded as a dict."""
+    findings = [(f["episode"], f["check"], f["details"]) for f in data["findings"]]
+    return plan_fix_from_flags(
+        data["summary"]["episodes_flagged"],
+        total_episodes,
+        checks_to_drop,
+        keep=explained_desync(findings),
+    )
+
+
+def apply_decisions(plan: FixPlan, choices: dict[int, str], total_episodes: int) -> FixPlan:
+    """A reviewer's verdicts override the automatic plan: "keep" rescues an episode the plan
+    would drop, "drop" removes one it would keep (reason "review"). Undecided episodes follow
+    the plan."""
+    bad = sorted(ep for ep in choices if not 0 <= ep < total_episodes)
+    if bad:
+        raise DemoLintError(f"decisions name episodes not in the dataset: {bad[:10]}")
+    drop = dict(plan.drop)
+    for ep, choice in choices.items():
+        if choice == "keep":
+            drop.pop(ep, None)
+        elif choice == "drop":
+            drop[ep] = (*drop.get(ep, ()), "review")
+        else:
+            raise DemoLintError(f"episode {ep}: unknown decision {choice!r}")
+    return FixPlan(dict(sorted(drop.items())), total_episodes - len(drop))
+
+
 def fix(src: Path, out: Path, plan: FixPlan, *, recompute: bool) -> None:
     """Write `out` = `src` minus plan.drop, via LeRobot's tools. The source is never modified."""
     from demo_lint.io.lerobot_edit import write_without_episodes

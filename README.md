@@ -26,6 +26,8 @@ demo-lint check ./data/my_so101_pick --out out/report        # report.json + rep
 demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,stale:0.2 --out ./corrupt
 demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseline out/clean/report.json
 demo-lint fix ./data/my_so101_pick --drop L003,L004,L006 --recompute-stats --out ./data/my_so101_pick_clean
+demo-lint review ./data/my_so101_pick --report out/report/report.json   # watch flagged episodes, keep/drop
+demo-lint fix ./data/my_so101_pick --report out/report/report.json --decisions out/report/decisions.json --out ./clean
 ```
 
 Exit codes: `0` ok, `1` findings at or above `--fail-on`, `2` usage or dataset error.
@@ -36,6 +38,13 @@ Outputs:
 - **`report.html`:** one self-contained file (light and dark themes) with per-episode rows,
   mid-episode thumbnails, state-vs-video motion sparklines, and a click-to-expand L004
   correlation plot.
+- **`demo-lint review`:** a local page on 127.0.0.1 that plays each flagged episode's
+  cameras in sync, starting at the flagged moment. Below the video it draws the joint
+  trajectories with a playhead; for L004 a second line marks the state the lagging camera is
+  really showing. You mark each episode keep (`a`) or drop (`x`) and the page moves to the
+  next one; press `?` for all keys. Verdicts go to `decisions.json`. `fix --decisions`
+  applies them: "keep" rescues an episode the checks would drop, "drop" removes one they
+  would keep, and undecided episodes follow the checks.
 
 The checks, their methods, thresholds and known false positives are in
 [docs/checks.md](docs/checks.md).
@@ -49,7 +58,8 @@ src/demo_lint/
                   faults (injector transforms), checks (verdicts/findings), synthetic,
                   rust_kernels (adapter for the optional Rust extension)
   io/             dataset (v3 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
-                  json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools)
+                  json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools),
+                  decisions + review_server + review_page.html (`demo-lint review`)
   pipeline.py     lint, inject, score, fix, make_synthetic_dataset
   cli.py          argparse entry point
 rust/             demo_lint_core: the same signal kernels in Rust (PyO3 + numpy + rayon)

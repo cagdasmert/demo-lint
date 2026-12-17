@@ -6,6 +6,15 @@
       "runtimeExecutable": "uv",
       "runtimeArgs": ["run", "python", "-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "out"],
       "port": 8765
+    },
+    {
+      "name": "review-so101",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "demo-lint", "review", "data/hub/lerobot__svla_so101_pickplace",
+        "--report", "out/final/svla_so101_pickplace/report.json",
+        "--decisions", "out/final/svla_so101_pickplace/decisions.json",
+        "--port", "8766", "--no-open"],
+      "port": 8766
     }
   ]
 }
