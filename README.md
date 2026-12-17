@@ -61,6 +61,8 @@ Outputs:
 The checks, their methods, thresholds and known false positives are in
 [docs/checks.md](docs/checks.md).
 
+How demo-lint compares with other LeRobot dataset tools: [docs/competitors.md](docs/competitors.md).
+
 ## Layout
 
 ```
