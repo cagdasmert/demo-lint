@@ -261,6 +261,16 @@ class LagEstimate:
 
 
 @dataclass(frozen=True, slots=True)
+class JointRange:
+    """One joint's position limits as a URDF states them."""
+
+    name: str
+    kind: str  # "revolute" (radians) or "prismatic" (metres)
+    lower: float
+    upper: float
+
+
+@dataclass(frozen=True, slots=True)
 class JointLimitSpec:
     """URDF joint limits converted to one dataset's units (L019), per feature (state, action).
 
@@ -273,6 +283,7 @@ class JointLimitSpec:
     tol: dict[str, FloatArray]
     names: dict[str, tuple[str, ...]]  # feature -> column names
     urdf_joints: dict[str, tuple[str | None, ...]]  # feature -> matched URDF joint per column
+    source: str = ""  # where the limits come from: a URDF path or a built-in preset
 
 
 @dataclass(frozen=True, slots=True)

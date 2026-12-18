@@ -121,10 +121,17 @@ def joint_limit_spec(
     meta: DatasetMeta, settings: Settings
 ) -> tuple[JointLimitSpec | None, list[Finding]]:
     """L019 limits in the dataset's units, or None with an info finding saying why not."""
-    if settings.urdf is None:
-        return None, []
     th = settings.thresholds
-    joints = {j.name: j for j in read_urdf_limits(settings.urdf)}
+    if settings.urdf is not None:
+        joints = {j.name: j for j in read_urdf_limits(settings.urdf)}
+        source = settings.urdf.name
+    else:
+        preset = limits.preset_for(meta.robot_type) if settings.robot == "auto" else settings.robot
+        if preset is None or preset == "none":
+            return None, []
+        joints = {j.name: j for j in limits.PRESETS[preset]}
+        how = f"robot_type {meta.robot_type!r}" if settings.robot == "auto" else "--robot"
+        source = f"built-in {preset} limits ({limits.PRESET_SOURCE}; chosen from {how})"
     feats = [k for k in (meta.state_key, meta.action_key) if k is not None]
     notes: list[Finding] = []
 
@@ -139,25 +146,20 @@ def joint_limit_spec(
     if not any(u for f in feats for u in matched[f]):
         return None, [
             info(
-                f"no state/action column matches a joint of {settings.urdf.name} "
+                f"no state/action column matches a joint of {source} "
                 f"({', '.join(joints)}); map them in the config's [urdf] joints table",
-                urdf=str(settings.urdf),
+                source=source,
             )
         ]
     units = settings.joint_units
     if units == "auto":
-        cols = [
-            np.concatenate(
-                [
-                    d.numeric[f].reshape(d.numeric[f].shape[0], -1)
-                    for d in iter_episode_data(meta)
-                    if f in d.numeric
-                ]
-            )
-            for f in feats
-        ]
-        grip = [["gripper" in n.lower() for n in names[f]] for f in feats]
-        guesses = {limits.guess_units(c, g) for c, g in zip(cols, grip, strict=True)}
+        per_feat: dict[str, list[FloatArray]] = {f: [] for f in feats}
+        for d in iter_episode_data(meta):
+            for f in feats:
+                if f in d.numeric:
+                    per_feat[f].append(d.numeric[f].reshape(d.numeric[f].shape[0], -1))
+        grip = {f: ["gripper" in n.lower() for n in names[f]] for f in feats}
+        guesses = {limits.guess_units(per_feat[f], grip[f]) for f in feats if per_feat[f]}
         units = "range" if "range" in guesses else ("deg" if "deg" in guesses else "rad")
     if units == "range":
         return None, [
@@ -203,6 +205,10 @@ def joint_limit_spec(
         tol=spec_tol,
         names={f: tuple(names[f]) for f in feats},
         urdf_joints={f: tuple(matched[f]) for f in feats},
+        source=source,
+    )
+    notes.insert(
+        0, info(f"joint limits from {source}, data in {units}", source=source, units=units)
     )
     return spec, notes
 

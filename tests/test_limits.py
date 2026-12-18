@@ -51,12 +51,16 @@ def test_dataset_names_match_urdf_joints() -> None:
 
 def test_units_guess() -> None:
     grip = [False, False, True]
-    calibrated = np.array([[-100.0, 20.0, 0.0], [40.0, 99.0, 100.0]])
-    degrees = np.array([[-120.0, 20.0, 0.0], [40.0, 99.0, 30.0]])
-    radians = np.array([[-1.5, 0.2, 0.0], [0.4, 2.9, 1.0]])
+    calibrated = [np.array([[-100.0, 20.0, 0.0], [40.0, 99.0, 100.0]]), np.array([[3.0, 5.0, 1.0]])]
+    degrees = [np.array([[-120.0, 20.0, 0.0], [40.0, 99.0, 30.0]])] * 3
+    radians = [np.array([[-1.5, 0.2, 0.0], [0.4, 2.9, 1.0]])] * 3
     assert guess_units(calibrated, grip) == "range"
     assert guess_units(degrees, grip) == "deg"
     assert guess_units(radians, grip) == "rad"
+    # one corrupted episode does not flip the vote
+    spike = np.array([[180.0, 20.0, 0.0]])
+    assert guess_units([*calibrated, calibrated[0], spike], grip) == "range"
+    assert guess_units([*radians, np.array([[90.0, 0.0, 0.0]])], grip) == "rad"
 
 
 def test_violations_per_joint_and_side() -> None:
@@ -110,3 +114,42 @@ def test_config_urdf_table(tmp_path: Path) -> None:
     s = Settings.load(cfg)
     assert s.urdf == tmp_path / "robots" / "so101.urdf"
     assert (s.joint_units, s.joint_map) == ("deg", {"main_pan": "shoulder_pan"})
+
+
+def test_robot_type_presets() -> None:
+    from demo_lint.core.limits import PRESETS, preset_for
+
+    assert preset_for("so100") == "so100"
+    assert preset_for("so100_follower") == "so100"
+    assert preset_for("SO101_Leader") == "so101"
+    assert preset_for("bi_so100_follower") == "so100"
+    assert preset_for("so1000") is None
+    assert preset_for("koch_follower") is None and preset_for(None) is None
+    names = [j.name for j in PRESETS["so101"]]
+    assert names == [
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_flex",
+        "wrist_roll",
+        "gripper",
+    ]
+
+
+def test_built_in_limits_apply_without_a_urdf(multi_dataset: Path) -> None:
+    import dataclasses
+
+    from demo_lint.pipeline import joint_limit_spec
+
+    meta = load_meta(multi_dataset)  # robot_type "synthetic_so101": no preset
+    assert joint_limit_spec(meta, Settings.load()) == (None, [])
+    so = dataclasses.replace(meta, robot_type="so100_follower")
+    spec, notes = joint_limit_spec(so, Settings.load())
+    assert spec is not None and spec.units == "deg" and "built-in so100" in spec.source
+    assert "robot_type 'so100_follower'" in notes[0].message
+    assert spec.upper["action"][0] == pytest.approx(math.degrees(1.91986))
+    assert joint_limit_spec(so, Settings.load(robot="none")) == (None, [])
+    forced, _ = joint_limit_spec(meta, Settings.load(robot="so101"))
+    assert forced is not None and "--robot" in forced.source
+    report = lint(multi_dataset, Settings.load(thumbnails=False, robot="so101"))
+    assert {e.verdicts["L019"].value for e in report.episodes} <= {"pass", "flag"}

@@ -22,6 +22,9 @@ class Settings:
     urdf: Path | None = None  # robot URDF for L019 joint limits; None: L019 is skipped
     joint_units: str = "auto"  # dataset joint units for L019: auto, deg, rad or range
     joint_map: dict[str, str] = field(default_factory=dict)  # dataset column -> URDF joint
+    robot: str = (
+        "auto"  # L019 built-in limits when no URDF: auto (from robot_type), none, so100, so101
+    )
     policies: str = ""  # L020: comma-separated policies to judge ("act,pi0", "all"); "": none
 
     @classmethod
@@ -57,11 +60,16 @@ class Settings:
             "hub_cache": Path(env_cache) if env_cache else None,
             "urdf": _relative(path, urdf_table.get("path")),
             "joint_units": str(urdf_table.get("units", "auto")),
+            "robot": str(urdf_table.get("robot", "auto")),
             "joint_map": {str(k): str(v) for k, v in joint_map.items()},
         }
         values.update({k: v for k, v in overrides.items() if v is not None})
         if values["backend"] not in {"python", "rust", "auto"}:
             raise DemoLintError(f"backend must be python, rust or auto, got {values['backend']!r}")
+        if values["robot"] not in {"auto", "none", "so100", "so101"}:
+            raise DemoLintError(
+                f"robot must be auto, none, so100 or so101, got {values['robot']!r}"
+            )
         if values["joint_units"] not in {"auto", "deg", "rad", "range"}:
             raise DemoLintError(
                 f"joint units must be auto, deg, rad or range, got {values['joint_units']!r}"

@@ -25,7 +25,7 @@ demo-lint check ./data/my_so101_pick --fail-on error         # CI: exit 1 on any
 demo-lint check ./data/my_so101_pick --out out/report        # report.json + report.html
 demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2 --out ./corrupt
 demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseline out/clean/report.json
-demo-lint check ./data/my_so101_pick --urdf so101_new_calib.urdf   # + joint limits (L019)
+demo-lint check ./data/my_koch_pick --urdf koch.urdf   # joint limits (L019); SO-100/101 have them built in
 demo-lint check ./data/my_so101_pick --policy pi05 --fail-on error   # can Pi0.5 train on it? (L020)
 demo-lint fix ./data/my_so101_pick --drop L003,L004,L006,L015,L016,L017 --recompute-stats --out ./data/my_so101_pick_clean
 demo-lint realign ./data/my_so101_pick --report out/report/report.json --out ./aligned  # shift a camera's systematic lag out

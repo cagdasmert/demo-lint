@@ -22,9 +22,36 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from demo_lint.types import FloatArray
+from demo_lint.types import FloatArray, JointRange
 
 UNITS = ("auto", "deg", "rad", "range")
+
+
+# SO-ARM100 family (SO-100 and SO-101) in LeRobot's calibration, radians. From
+# TheRobotStudio/SO-ARM100 Simulation/SO101/so101_new_calib.urdf (Apache-2.0), whose zero is the
+# middle of each joint's range, as LeRobot's calibration puts it. LeRobot drives SO-100 and SO-101
+# followers with one class (so_follower) and one calibration, and records SO-101 datasets as
+# robot_type "so100_follower", so both presets are the same. Simulation/SO100/so100.urdf is not
+# used: its zero is elsewhere (shoulder_lift 0..3.5 rad), and every episode of LeRobot's SO-100
+# recordings falls outside it by 75-90 degrees on two joints; pass it with --urdf if your data
+# uses its convention.
+_SO_ARM = (
+    JointRange("shoulder_pan", "revolute", -1.91986, 1.91986),
+    JointRange("shoulder_lift", "revolute", -1.74533, 1.74533),
+    JointRange("elbow_flex", "revolute", -1.69, 1.69),
+    JointRange("wrist_flex", "revolute", -1.65806, 1.65806),
+    JointRange("wrist_roll", "revolute", -2.74385, 2.84121),
+    JointRange("gripper", "revolute", -0.174533, 1.74533),
+)
+PRESETS: dict[str, tuple[JointRange, ...]] = {"so100": _SO_ARM, "so101": _SO_ARM}
+PRESET_SOURCE = "TheRobotStudio/SO-ARM100 so101_new_calib.urdf"
+
+
+def preset_for(robot_type: str | None) -> str | None:
+    """Built-in preset for an info.json robot_type: 'so100', 'so100_follower', 'SO101_Leader',
+    'bi_so100_follower' ... -> 'so100' / 'so101'; anything else -> None."""
+    m = re.match(r"^(?:bi_)?so[-_]?(100|101)(?:$|[-_])", (robot_type or "").strip().lower())
+    return f"so{m[1]}" if m else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,24 +91,32 @@ def match_joints(
     return out
 
 
-def guess_units(x: FloatArray, gripper: Sequence[bool]) -> str:
-    """'range', 'deg' or 'rad' for joint positions x (T, D) of revolute joints.
+def guess_units(episodes: Sequence[FloatArray], gripper: Sequence[bool]) -> str:
+    """'range', 'deg' or 'rad' for joint positions of revolute joints, one (T, D) per episode.
 
-    'range' when every non-gripper value lies within +/-100 and some non-gripper joint touches
-    +/-100 (to 0.01): LeRobot's calibrated -100..100 range clamps there. 'deg' when any value
-    is beyond 2*pi + 0.5; 'rad' otherwise.
+    Each episode votes, so a few corrupted frames cannot flip the answer for the dataset:
+    - 'range' when more episodes have a non-gripper joint exactly at +/-100 (to 0.01; LeRobot's
+      calibrated -100..100 range clamps there) than have one beyond it. Measured: 26 of 50
+      episodes of a -100..100 dataset touch it, none exceeds it; no episode of two degree
+      datasets touches it.
+    - else 'deg' when most episodes have a value beyond 2*pi + 0.5, else 'rad'.
     """
-    arm = np.asarray(x, dtype=np.float64)[:, [not g for g in gripper]]
-    arm = arm[np.isfinite(arm).all(axis=1)] if arm.size else arm
-    if arm.size:
-        peak = float(np.abs(arm).max())
-        if peak <= 100.0 + 1e-6 and peak >= 100.0 - 0.01:
-            return "range"
-    finite = np.asarray(x, dtype=np.float64)
-    finite = finite[np.isfinite(finite)]
-    if finite.size and float(np.abs(finite).max()) > 2 * math.pi + 0.5:
-        return "deg"
-    return "rad"
+    keep = [not g for g in gripper]
+    touch = over = wide = 0
+    for x in episodes:
+        a = np.asarray(x, dtype=np.float64)
+        a = a.reshape(a.shape[0], -1)
+        arm = np.abs(a[:, keep]) if any(keep) else np.abs(a)
+        arm = arm[np.isfinite(arm)]
+        finite = np.abs(a[np.isfinite(a)])
+        if arm.size:
+            touch += bool((np.abs(arm - 100.0) <= 0.01).any())
+            over += bool(arm.max() > 100.01)
+        if finite.size:
+            wide += bool(finite.max() > 2 * math.pi + 0.5)
+    if touch > over:
+        return "range"
+    return "deg" if wide > len(episodes) / 2 else "rad"
 
 
 def to_data_units(value: float, kind: str, units: str) -> float:

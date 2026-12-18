@@ -106,11 +106,13 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
     camfreeze: the frozen picture removes video motion from the correlation (L004).
     copy: the copy inherits whatever the original episode carries (every episode check).
     nan: the interpolated gap can read as a short freeze or a step (L004-L007, L018).
-    jump: a one-frame spike in the action is a burst of action motion (L004, L006).
+    jump: a one-frame spike in the action is a burst of action motion (L004, L006), and can
+    leave the joint's limits (L019).
+    bias: the shifted action can leave the joints' limits (L019).
     lag: edge padding adds still action frames at the end (L005).
     """
     if fault.kind in COPY_FAULTS:
-        return ("L001", "L002", "L003", "L004", "L005", "L006", "L015")
+        return ("L001", "L002", "L003", "L004", "L005", "L006", "L007", "L015", "L019")
     return {
         "shift": ("L005",),
         "drop": ("L004", "L007", "L018"),
@@ -119,8 +121,9 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
         "freeze": ("L004", "L007"),
         "camfreeze": ("L004",),
         "nan": ("L004", "L005", "L006", "L007", "L018"),
-        "jump": ("L004", "L006"),
+        "jump": ("L004", "L006", "L019"),
         "lag": ("L005",),
+        "bias": ("L019",),
     }.get(fault.kind, ())
 
 

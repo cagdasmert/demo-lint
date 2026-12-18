@@ -9,21 +9,13 @@ content.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
 from pathlib import Path
 
 from demo_lint.errors import DemoLintError
+from demo_lint.types import JointRange
 
 
-@dataclass(frozen=True, slots=True)
-class UrdfJoint:
-    name: str
-    kind: str  # "revolute" (radians) or "prismatic" (metres)
-    lower: float
-    upper: float
-
-
-def read_urdf_limits(path: Path) -> list[UrdfJoint]:
+def read_urdf_limits(path: Path) -> list[JointRange]:
     """Limited joints of the URDF at `path`, in file order."""
     try:
         text = path.read_text(encoding="utf-8")
@@ -45,7 +37,7 @@ def read_urdf_limits(path: Path) -> list[UrdfJoint]:
             lower, upper = float(limit.get("lower", "")), float(limit.get("upper", ""))
         except ValueError as exc:
             raise DemoLintError(f"{path}: joint {j.get('name')!r} has a bad <limit>") from exc
-        out.append(UrdfJoint(str(j.get("name")), kind, lower, upper))
+        out.append(JointRange(str(j.get("name")), kind, lower, upper))
     if not out:
         raise DemoLintError(f"{path}: no revolute or prismatic joint with a <limit>")
     return out

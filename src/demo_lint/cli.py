@@ -84,7 +84,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--episodes", type=str, default=None, help="comma-separated subset, e.g. 0,3,7")
     c.add_argument("--no-thumbnails", action="store_true")
     c.add_argument("--quiet", action="store_true", help="summary only, no per-episode table")
-    c.add_argument("--urdf", type=Path, default=None, help="robot URDF: check joint limits (L019)")
+    c.add_argument(
+        "--urdf",
+        type=Path,
+        default=None,
+        help="robot URDF for joint limits (L019); overrides --robot",
+    )
+    c.add_argument(
+        "--robot",
+        choices=["auto", "none", "so100", "so101"],
+        default=None,
+        help="built-in joint limits for L019 when no --urdf is given (default: auto, from "
+        "info.json robot_type)",
+    )
     c.add_argument(
         "--policy",
         default=None,
@@ -236,6 +248,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         thumbnails=False if getattr(args, "no_thumbnails", False) else None,
         urdf=getattr(args, "urdf", None),
         joint_units=getattr(args, "joint_units", None),
+        robot=getattr(args, "robot", None),
         policies=getattr(args, "policy", None),
     )
 
