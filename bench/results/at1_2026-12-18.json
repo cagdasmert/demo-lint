@@ -376,7 +376,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
@@ -473,7 +473,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
@@ -570,7 +570,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
@@ -667,7 +667,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
@@ -764,7 +764,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
@@ -861,7 +861,7 @@
     "tp": 0,
     "fp": 0,
     "fn": 0,
-    "excluded": 0
+    "excluded": 1
    },
    "L013": {
     "check": "L013",
