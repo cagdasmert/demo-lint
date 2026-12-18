@@ -16,6 +16,11 @@ the robot moves with how much the image changes:
 
 ![L004: robot-state motion and camera-image motion over time, the camera curve trailing; the correlation-vs-shift curve peaks at +2.5 frames](assets/l004_lag.svg)
 
+**Documentation:** [Getting started](docs/getting-started.md) ·
+[Use cases](docs/use-cases.md) · [CLI reference](docs/cli.md) · [Checks](docs/checks.md) ·
+[Configuration](docs/configuration.md) · [Outputs](docs/outputs.md) ·
+[Architecture](docs/architecture.md)
+
 ---
 
 ## Install
@@ -110,6 +115,7 @@ Outputs:
 
 Every threshold is a field of `Thresholds` in `src/demo_lint/types.py` and can be set in a
 `--config` TOML (`[thresholds]`).
+How each check works: [docs/checks.md](docs/checks.md).
 
 ## Layout
 
