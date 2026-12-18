@@ -19,7 +19,7 @@ def tree_hash(root: Path) -> str:
 
 @pytest.fixture(scope="session")
 def small_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """3 clean synthetic episodes, one camera (the PRD §12 fixture)."""
+    """3 clean synthetic episodes, one camera."""
     return make_synthetic_dataset(tmp_path_factory.mktemp("small") / "ds", n_episodes=3, seed=1)
 
 

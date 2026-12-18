@@ -1,0 +1,12 @@
+demo-lint
+Copyright 2026 cagdasmert
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The built-in SO-100/SO-101 joint limits (src/demo_lint/core/limits.py) are values from
+so101_new_calib.urdf in TheRobotStudio/SO-ARM100 (https://github.com/TheRobotStudio/SO-ARM100),
+licensed under the Apache License, Version 2.0.
+
+The README images in assets/ (made by bench/readme_assets.py) show output for, and frames
+from, the Hugging Face dataset lerobot/svla_so101_pickplace, licensed under the Apache License,
+Version 2.0.

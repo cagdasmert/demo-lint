@@ -3,7 +3,7 @@ name = "demo-lint-core"
 version = "0.1.0"
 edition = "2021"
 description = "Rust signal kernels for demo-lint (motion energy, NCC lag, timestamp/idle/freeze checks)"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "demo_lint_core"

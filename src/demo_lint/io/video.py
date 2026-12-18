@@ -19,7 +19,7 @@ from av.video.stream import VideoStream
 from demo_lint.errors import VideoDecodeError
 from demo_lint.types import GrayU8, VideoSegment
 
-DEFAULT_SIZE = (64, 48)  # width, height (PRD §4.1)
+DEFAULT_SIZE = (64, 48)  # width, height: enough for motion energy, cheap to decode
 THUMB_SIZE = (160, 120)
 
 INSTALL_HINT = (

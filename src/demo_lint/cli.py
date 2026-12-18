@@ -302,7 +302,7 @@ def cmd_import_mcap(args: argparse.Namespace) -> int:
             for topic, kind in sorted(topic_types(b).items()):
                 print(f"  {topic:48s} {kind}")
         if args.topics is None and not args.list:
-            print("\npass --topics topics.toml with an [mcap] table (docs/checks.md, MCAP input)")
+            print("\npass --topics topics.toml with an [mcap] table (README, Formats)")
             return EXIT_USAGE
         return EXIT_OK
     if args.out is None:

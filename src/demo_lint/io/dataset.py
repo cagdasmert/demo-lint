@@ -9,7 +9,7 @@ meta/episodes_stats.jsonl aggregated the way LeRobot does it (count-weighted mea
 variance, min of mins, max of maxes). Both map onto the same DatasetMeta, so every check runs
 unchanged; a v2 episode's video segment is its whole file, from 0 s.
 
-Depends on: numpy, pyarrow. All format knowledge lives in this module (PRD §10: loader isolated).
+Depends on: numpy, pyarrow. All format knowledge lives in this module (the loader is isolated).
 """
 
 from __future__ import annotations

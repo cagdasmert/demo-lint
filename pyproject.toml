@@ -3,6 +3,8 @@ name = "demo-lint"
 version = "0.1.0"
 description = "Find the episodes in a LeRobot dataset that will hurt training, say why, and write a cleaned copy."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
@@ -32,7 +34,7 @@ demo-lint = "demo_lint.cli:main"
 dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]  # 1.27: PEP 639 license fields
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

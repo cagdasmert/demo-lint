@@ -37,7 +37,7 @@ class Verdict(StrEnum):
     SKIP = "skip"  # check not applicable (e.g. no video, no action feature)
 
 
-# The fixed set of checks (PRD §4): id, severity, title, scope, and whether `fix` may drop by it.
+# The fixed set of checks: id, severity, title, scope, and whether `fix` may drop by it.
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +82,7 @@ class Finding:
 
 @dataclass(frozen=True, slots=True)
 class Thresholds:
-    """Every tunable threshold of every check. Defaults are the documented ones (docs/checks.md)."""
+    """Every tunable threshold of every check, settable from `--config` ([thresholds])."""
 
     # L001: a gap is diff(timestamp) > gap_factor / fps
     gap_factor: float = 1.5

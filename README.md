@@ -8,6 +8,14 @@ and writes a cleaned copy.
 cross-correlation. It's pure numpy and lifts into any project that has a video and a sensor
 stream.
 
+![demo-lint check on lerobot/svla_so101_pickplace: one row per episode, one mark per check, then a summary per check](assets/check.svg)
+
+**The signature check, L004.** A camera that runs a few frames behind the robot teaches a policy
+to act on stale pictures. demo-lint measures that delay per episode by cross-correlating how much
+the robot moves with how much the image changes:
+
+![L004: robot-state motion and camera-image motion over time, the camera curve trailing; the correlation-vs-shift curve peaks at +2.5 frames](assets/l004_lag.svg)
+
 ---
 
 ## Install
@@ -42,8 +50,22 @@ Formats:
   stop with the conversion command. LeRobot's converter takes v2.1, works in place and pushes
   to the Hub by default, so run it on a copy with `--push-to-hub=false`.
 - `import-mcap BAGS --topics topics.toml --out DIR` writes ROS 2 bags (`.mcap`, one per
-  episode) as a v3.0 dataset. Install it with `uv sync --extra ros2`. The topic map and the
-  timing rules are in [docs/checks.md](docs/checks.md#ros-2-bags-mcap).
+  episode) as a v3.0 dataset. Install it with `uv sync --extra ros2`. `--list` prints each
+  bag's topics. The topic map is a TOML file:
+
+  ```toml
+  [mcap]
+  state = "/follower/joint_states"   # JointState or Float64MultiArray; one row per message
+  action = "/leader/joint_states"    # optional
+  task = "pick the cube"
+  time = "header"                    # header stamps, or "log" (recorder time)
+  [mcap.cameras]
+  front = "/camera/front/image_raw/compressed"   # -> observation.images.front
+  ```
+
+  Action and cameras hold their latest message at or before each state row, so missing or
+  out-of-order state messages stay visible to L001/L002 and a camera that drops frames shows up
+  as L015.
 
 Outputs:
 - **Terminal:** a per-episode table with one mark per check, plus a summary.
@@ -54,13 +76,11 @@ Outputs:
 - **`demo-lint realign`:** when a camera is late by the same amount in most episodes, it
   writes a copy with that camera shifted back by whole frames. Only metadata changes and the
   video files are untouched; each episode loses the few edge frames the shift leaves without
-  video. Lint the copy again afterwards. Method and real-data results:
-  [docs/checks.md](docs/checks.md) (L004).
+  video. Lint the copy again afterwards.
 - **`demo-lint trim`:** cuts idle heads and tails (L005) down to `--keep-s` (default 0.5 s)
   instead of dropping the episode. All cameras move with the data, so sync is unchanged; video
   files are untouched. Episodes with no motion at all are left for `fix` to drop. Judge sync
-  (L004, `realign`, `fix`) on the untrimmed data and trim last; see
-  [docs/checks.md](docs/checks.md) (L005).
+  (L004, `realign`, `fix`) on the untrimmed data and trim last.
 - **`demo-lint review`:** a local page on 127.0.0.1 that plays each flagged episode's
   cameras in sync, starting at the flagged moment. Below the video it draws the joint
   trajectories with a playhead; for L004 a second line marks the state the lagging camera is
@@ -69,10 +89,27 @@ Outputs:
   applies them: "keep" rescues an episode the checks would drop, "drop" removes one they
   would keep, and undecided episodes follow the checks.
 
-The checks, their methods, thresholds and known false positives are in
-[docs/checks.md](docs/checks.md).
+## Checks
 
-How demo-lint compares with other LeRobot dataset tools: [docs/competitors.md](docs/competitors.md).
+| id | severity | check | catches |
+|---|---|---|---|
+| L001 | error | Timestamp gaps | dropped frames: a step above 1.5 frame periods |
+| L002 | error | Non-monotonic / duplicate timestamps | time stepping back or standing still |
+| L003 | error | Video / data length mismatch | a camera with more or fewer frames than data rows |
+| L004 | error | Camera / state desync | a camera ahead of or behind the robot state, measured to sub-frame precision |
+| L005 | warn | Idle head / tail | more than 1 s without motion at the start or end |
+| L006 | error | Mid-episode freeze | state stuck while the action keeps moving |
+| L007 | warn | Action-to-state tracking | a follower lagging or missing the commanded action more than the rest of the dataset |
+| L015 | error | Frozen camera | a picture that stops changing while the arm moves |
+| L016 | error | Duplicate episode | the same recording saved twice (also trimmed copies) |
+| L017 | error | NaN / Inf values | non-finite numbers in any numeric column |
+| L018 | warn | Action jump | a one-frame leap in a commanded joint (glitch, wrap-around) |
+| L019 | warn | Outside URDF joint limits | joint positions past the robot's limits (SO-100/101 built in, or `--urdf`) |
+| L013 | error | Stale `stats.json` | normalization stats that no longer match the data |
+| L020 | error | Policy compatibility | features or stats a policy (ACT, Diffusion, SmolVLA, Pi0, Pi0.5) needs but the dataset lacks |
+
+Every threshold is a field of `Thresholds` in `src/demo_lint/types.py` and can be set in a
+`--config` TOML (`[thresholds]`).
 
 ## Layout
 
@@ -105,15 +142,24 @@ tests/            pytest; `-m slow` runs the LeRobot round-trip (AT-4)
 | AT-4 `fix` round-trip | pass: loads with `LeRobotDataset`, exactly the kept episodes, recomputed stats, source hash unchanged | `tests/test_fix.py` (`-m slow`) |
 | AT-5 field survey | not met: 10 public datasets, no crashes; of 30 sampled flagged episodes 18 confirmed, 3 false (L018, now fixed), 9 L004 lags too small to confirm by eye: 60% strict, 86% of those judged (target 80%). Judged by Claude from frame sheets, not by a person | `bench/results/at5_2026-12-18.md` |
 
-## The M2 decision (PRD §6, "why Rust here, honestly")
+## Why the Rust core is small
 
 Measured on an M4 Pro with 14 threads: PyAV decodes the AV1 640×480 streams of
 `svla_so101_pickplace` to 64×48 gray at about 10,000 frames/s. That is ~150× real time for its
-2 cameras, or ~100× for the NFR-1 reference of 3 cameras: 5× above the 20× target.
+2 cameras, or ~100× for 3 cameras: 5× above the 20× target.
 
 PyAV releases the GIL while decoding, so plain threads suffice and multiprocessing is not
-needed. Following the PRD's rule, the Rust core therefore **shrank to the signal kernels**:
+needed. Rust is kept only where it pays, so the core **shrank to the signal kernels**:
 motion energy, NCC lag, gaps, monotonicity, idle and freeze. It does not decode video. Both
 backends run at the same speed, because decoding dominates. The Rust core exists, is
 golden-tested against the Python oracle, and is used automatically when installed
 (`--backend python|rust|auto`).
+
+## License
+
+Copyright 2026 cagdasmert. Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The built-in SO-100/SO-101 joint limits (L019) are values from the `so101_new_calib.urdf` of
+[TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100), also Apache-2.0. The
+README images (made by `bench/readme_assets.py`) show `lerobot/svla_so101_pickplace`
+(Apache-2.0).

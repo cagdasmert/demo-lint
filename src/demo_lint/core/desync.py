@@ -1,4 +1,4 @@
-"""L004 camera <-> state desync by cross-correlating motion energy (PRD §4.1).
+"""L004 camera <-> state desync by cross-correlating motion energy.
 
 Depends on: numpy. This is the Python reference ("oracle") implementation; the Rust core in
 rust/ implements the same arithmetic and is golden-tested against it.
@@ -229,7 +229,7 @@ def judge_lag(
     on the median, because a minority cluster of bad episodes drags the median but not the
     mode. When the camera has a systematic
     offset, a flagged episode within max_lag_frames of the typical lag is `explained` by it:
-    the recording setup needs fixing, and `fix` does not drop such episodes (PRD §4.1).
+    the recording setup needs fixing, and `fix` does not drop such episodes.
     """
     if not est.confident:
         return LagJudgement(False, True, 0.0, 0.0, False)

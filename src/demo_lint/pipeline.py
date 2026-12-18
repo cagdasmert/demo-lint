@@ -1428,7 +1428,7 @@ def plan_fix(report: Report, checks_to_drop: list[str]) -> FixPlan:
 
 def explained_desync(findings: list[tuple[int | None, str, dict[str, Any]]]) -> set[int]:
     """Episodes whose every L004 finding is explained by a camera's systematic offset: the
-    PRD's "fix the recording setup, don't drop episodes". (episode, check, details) tuples."""
+    rule "fix the recording setup, don't drop episodes". (episode, check, details) tuples."""
     seen: dict[int, bool] = {}
     for ep, check, details in findings:
         if ep is None or check != "L004":
