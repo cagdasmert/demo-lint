@@ -1,5 +1,13 @@
-"""LeRobotDataset v3.0 reader: meta/info.json, meta/stats.json, meta/tasks.parquet,
-meta/episodes/*.parquet, data/*.parquet. Read-only; never writes into the dataset root.
+"""LeRobotDataset reader, read-only; never writes into the dataset root.
+
+v3.0: meta/info.json, meta/stats.json, meta/tasks.parquet, meta/episodes/*.parquet, multi-episode
+data and video files.
+v2.0 / v2.1: meta/info.json, meta/episodes.jsonl, meta/tasks.jsonl, one data parquet and one mp4
+per camera for each episode (paths from info.json's data_path/video_path templates, chunked by
+`chunks_size`). Stats: v2.0's meta/stats.json, or for v2.1 the per-episode
+meta/episodes_stats.jsonl aggregated the way LeRobot does it (count-weighted mean, pooled
+variance, min of mins, max of maxes). Both map onto the same DatasetMeta, so every check runs
+unchanged; a v2 episode's video segment is its whole file, from 0 s.
 
 Depends on: numpy, pyarrow. All format knowledge lives in this module (PRD §10: loader isolated).
 """
@@ -30,22 +38,23 @@ from demo_lint.types import (
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_VERSIONS = ("v3.0",)
+SUPPORTED_VERSIONS = ("v2.0", "v2.1", "v3.0")
+V2_VERSIONS = ("v2.0", "v2.1")
 NUMERIC_DTYPES = {"float32", "float64", "float16", "int64", "int32", "int16", "int8", "bool"}
 BOOKKEEPING = ("timestamp", "frame_index", "episode_index", "index", "task_index")
 
 
 def load_meta(root: Path) -> DatasetMeta:
-    """Read every metadata file of a v3.0 dataset rooted at `root`."""
+    """Read every metadata file of a v2.0, v2.1 or v3.0 dataset rooted at `root`."""
     info_path = root / "meta" / "info.json"
     if not info_path.is_file():
         raise DatasetFormatError(f"{root}: no meta/info.json (is this a LeRobot dataset?)")
     info = json.loads(info_path.read_text())
     version = str(info.get("codebase_version", "?"))
     if version not in SUPPORTED_VERSIONS:
-        hint = " (v2.1 support is planned, FR-10)" if version.startswith("v2") else ""
         raise UnsupportedVersionError(
-            f"{root}: codebase_version {version} not supported; need {SUPPORTED_VERSIONS}{hint}"
+            f"{root}: codebase_version {version} not supported; need one of "
+            f"{', '.join(SUPPORTED_VERSIONS)}"
         )
     fps = float(info["fps"])
     features = {
@@ -59,15 +68,32 @@ def load_meta(root: Path) -> DatasetMeta:
     }
     video_keys = tuple(k for k, f in features.items() if f.dtype == "video")
     codecs = {k: (info["features"][k].get("info") or {}).get("video.codec") for k in video_keys}
-    stats = _load_stats(root / "meta" / "stats.json")
-    tasks = _load_tasks(root / "meta" / "tasks.parquet")
-    episodes = _load_episodes(
-        root,
-        data_path=str(info["data_path"]),
-        video_path=str(info.get("video_path") or ""),
-        video_keys=video_keys,
-        codecs=codecs,
-    )
+    if version in V2_VERSIONS:
+        stats = (
+            _load_stats(root / "meta" / "stats.json")
+            if (root / "meta" / "stats.json").is_file()
+            else _aggregate_episode_stats(root / "meta" / "episodes_stats.jsonl")
+        )
+        tasks = _load_tasks_jsonl(root / "meta" / "tasks.jsonl")
+        episodes = _load_episodes_v2(
+            root,
+            fps=fps,
+            data_path=str(info["data_path"]),
+            video_path=str(info.get("video_path") or ""),
+            chunks_size=int(info.get("chunks_size", 1000)),
+            video_keys=video_keys,
+            codecs=codecs,
+        )
+    else:
+        stats = _load_stats(root / "meta" / "stats.json")
+        tasks = _load_tasks(root / "meta" / "tasks.parquet")
+        episodes = _load_episodes(
+            root,
+            data_path=str(info["data_path"]),
+            video_path=str(info.get("video_path") or ""),
+            video_keys=video_keys,
+            codecs=codecs,
+        )
     return DatasetMeta(
         root=root,
         codebase_version=version,
@@ -92,7 +118,8 @@ def iter_episode_data(
 ) -> Iterator[EpisodeData]:
     """Yield one EpisodeData per episode, grouped by data file (each file is read once).
 
-    Peak memory is one data file's numeric columns (v3 caps files at data_files_size_in_mb).
+    Peak memory is one data file's numeric columns (v3 caps files at data_files_size_in_mb; v2
+    has one file per episode).
     """
     eps = list(meta.episodes if episodes is None else episodes)
     by_file: dict[Path, list[EpisodeMeta]] = defaultdict(list)
@@ -252,4 +279,101 @@ def _load_episodes(
                 videos=videos,
             )
         )
+    return tuple(episodes)
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        raise DatasetFormatError(f"missing {path}")
+    out = []
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise DatasetFormatError(f"{path}:{n}: not JSON ({exc.msg})") from exc
+        if not isinstance(item, dict):
+            raise DatasetFormatError(f"{path}:{n}: expected an object")
+        out.append(item)
+    return out
+
+
+def _load_tasks_jsonl(path: Path) -> dict[int, str]:
+    if not path.is_file():
+        return {}
+    return {int(r["task_index"]): str(r["task"]) for r in _read_jsonl(path)}
+
+
+def _aggregate_episode_stats(path: Path) -> dict[str, dict[str, FloatArray]]:
+    """v2.1: dataset stats from meta/episodes_stats.jsonl, combined as LeRobot combines them."""
+    if not path.is_file():
+        log.debug("%s missing; L013 will report it", path)
+        return {}
+    per_feat: dict[str, list[dict[str, FloatArray]]] = defaultdict(list)
+    for row in _read_jsonl(path):
+        for feat, st in (row.get("stats") or {}).items():
+            if isinstance(st, dict) and {"mean", "std", "min", "max", "count"} <= set(st):
+                per_feat[feat].append({k: np.asarray(v, dtype=np.float64) for k, v in st.items()})
+    out: dict[str, dict[str, FloatArray]] = {}
+    for feat, items in per_feat.items():
+        counts = np.stack([np.ravel(i["count"])[:1] for i in items]).reshape(-1)
+        means = np.stack([i["mean"] for i in items])
+        var = np.stack([i["std"] ** 2 for i in items])
+        w = counts.reshape((-1,) + (1,) * (means.ndim - 1))
+        total = float(counts.sum())
+        mean = (means * w).sum(axis=0) / total
+        pooled = ((var + (means - mean) ** 2) * w).sum(axis=0) / total
+        out[feat] = {
+            "mean": mean,
+            "std": np.sqrt(pooled),
+            "min": np.min(np.stack([i["min"] for i in items]), axis=0),
+            "max": np.max(np.stack([i["max"] for i in items]), axis=0),
+            "count": np.array([total]),
+        }
+    return out
+
+
+def _load_episodes_v2(
+    root: Path,
+    *,
+    fps: float,
+    data_path: str,
+    video_path: str,
+    chunks_size: int,
+    video_keys: tuple[str, ...],
+    codecs: dict[str, str | None],
+) -> tuple[EpisodeMeta, ...]:
+    rows = sorted(
+        _read_jsonl(root / "meta" / "episodes.jsonl"), key=lambda r: int(r["episode_index"])
+    )
+    if not rows:
+        raise DatasetFormatError(f"{root}: meta/episodes.jsonl lists no episodes")
+    episodes = []
+    start = 0
+    for r in rows:
+        ep, length = int(r["episode_index"]), int(r["length"])
+        chunk = ep // max(1, chunks_size)
+        videos = {
+            k: VideoSegment(
+                path=root / video_path.format(episode_chunk=chunk, video_key=k, episode_index=ep),
+                from_s=0.0,
+                to_s=length / fps,
+                codec=codecs.get(k),
+            )
+            for k in video_keys
+        }
+        tasks = r.get("tasks") or ()
+        episodes.append(
+            EpisodeMeta(
+                episode_index=ep,
+                length=length,
+                tasks=tuple(str(t) for t in ([tasks] if isinstance(tasks, str) else tasks)),
+                data_file=root / data_path.format(episode_chunk=chunk, episode_index=ep),
+                from_index=start,
+                to_index=start + length,
+                videos=videos,
+            )
+        )
+        start += length
     return tuple(episodes)

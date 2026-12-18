@@ -49,6 +49,7 @@ from demo_lint.errors import DatasetFormatError, DemoLintError, MissingDependenc
 from demo_lint.io import v3_writer
 from demo_lint.io.dataset import (
     BOOKKEEPING,
+    V2_VERSIONS,
     column_to_numpy,
     iter_episode_data,
     load_meta,
@@ -409,6 +410,7 @@ def inject(
     if out.resolve() == src.resolve():
         raise DemoLintError("--out must differ from the source dataset")
     meta = load_meta(src)
+    require_v3(meta, "inject")
     ep_faults = [f for f in faults if f.kind in EPISODE_FAULTS]
     ds_faults = [f for f in faults if f.kind in DATASET_FAULTS]
     n_eps = len(meta.episodes)
@@ -834,6 +836,22 @@ def plan_realign(
     return shifts, plans
 
 
+def require_v3(meta: DatasetMeta, command: str) -> None:
+    """Editing commands write LeRobot v3.0 files in place of the source's; a v2 source cannot
+    be edited that way. Raise with the way out."""
+    if meta.codebase_version in V2_VERSIONS:
+        raise DemoLintError(
+            f"`demo-lint {command}` writes LeRobot v3.0 and needs a v3.0 source; {meta.root} is "
+            f"{meta.codebase_version}. `check` and `review` read it as it is. To edit it, convert "
+            "a copy first (LeRobot's converter works in place, takes v2.1 only, and pushes to the "
+            "Hub unless told not to):\n"
+            f"  cp -r {meta.root} <copy>\n"
+            "  python -m lerobot.scripts.convert_dataset_v21_to_v30 --repo-id <owner/name> "
+            "--root <copy> --push-to-hub=false\n"
+            "It leaves the v2.1 files next to the copy, in <copy>_old."
+        )
+
+
 def _check_out(src: Path, out: Path) -> None:
     if out.exists() and any(out.iterdir()):
         raise DemoLintError(f"{out} exists and is not empty")
@@ -881,6 +899,7 @@ def realign(
     """
     _check_out(src, out)
     meta = load_meta(src)
+    require_v3(meta, "realign")
     shifts, plans = plan_realign(meta, offsets, min_frames=min_frames)
     if not shifts:
         raise DemoLintError("no camera offset rounds to a whole frame; nothing to realign")
@@ -971,6 +990,7 @@ def trim_idle(src: Path, out: Path, data: dict[str, Any], *, keep_s: float = 0.5
     out/demo_lint_trim.json). The source is untouched."""
     _check_out(src, out)
     meta = load_meta(src)
+    require_v3(meta, "trim")
     plans = plan_idle_trim(meta, data, keep_s=keep_s)
     if not any(p.changed for p in plans.values()):
         raise DemoLintError("no idle head or tail to trim")
@@ -1296,6 +1316,7 @@ def fix(src: Path, out: Path, plan: FixPlan, *, recompute: bool) -> None:
     """Write `out` = `src` minus plan.drop, via LeRobot's tools. The source is never modified."""
     from demo_lint.io.lerobot_edit import write_without_episodes
 
+    require_v3(load_meta(src), "fix")
     if plan.keep == 0:
         raise DemoLintError("every episode would be dropped; nothing to write")
     write_without_episodes(src, out, sorted(plan.drop), recompute_stats=recompute)

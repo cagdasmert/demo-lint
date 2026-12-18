@@ -34,7 +34,7 @@ def test_version_gate(small_dataset: Path, tmp_path: Path) -> None:
     root = tmp_path / "old"
     shutil.copytree(small_dataset, root)
     info = json.loads((root / "meta/info.json").read_text())
-    info["codebase_version"] = "v2.1"
+    info["codebase_version"] = "v1.6"  # v2.x and v3.0 are read; older layouts are not
     (root / "meta/info.json").write_text(json.dumps(info))
-    with pytest.raises(UnsupportedVersionError, match="v2.1"):
+    with pytest.raises(UnsupportedVersionError, match="v1.6"):
         load_meta(root)

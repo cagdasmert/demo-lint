@@ -1,6 +1,6 @@
 # demo-lint
 
-**What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset v3.0 that will hurt
+**What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset (v3.0, or v2.0/v2.1) that will hurt
 training (desynced cameras, frozen followers, dropped frames, idle time, stale stats), says why,
 and writes a cleaned copy.
 **Run:** `uv run demo-lint check lerobot/svla_so101_pickplace --out out/report`
@@ -35,6 +35,12 @@ demo-lint fix ./data/my_so101_pick --report out/report/report.json --decisions o
 ```
 
 Exit codes: `0` ok, `1` findings at or above `--fail-on`, `2` usage or dataset error.
+
+Formats:
+- `check` and `review` read LeRobot v3.0, v2.1 and v2.0.
+- `fix`, `trim`, `realign` and `inject` write v3.0 and need a v3.0 source. On a v2 source they
+  stop with the conversion command. LeRobot's converter takes v2.1, works in place and pushes
+  to the Hub by default, so run it on a copy with `--push-to-hub=false`.
 
 Outputs:
 - **Terminal:** a per-episode table with one mark per check, plus a summary.
@@ -74,7 +80,7 @@ src/demo_lint/
                   realign (edge edits behind `realign` and `trim`),
                   faults (injector transforms), checks (verdicts/findings), synthetic,
                   rust_kernels (adapter for the optional Rust extension)
-  io/             dataset (v3 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
+  io/             dataset (v3 and v2 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
                   json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools),
                   decisions + review_server + review_page.html (`demo-lint review`)
   pipeline.py     lint, inject, realign, trim, score, fix, make_synthetic_dataset

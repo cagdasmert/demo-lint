@@ -33,6 +33,7 @@ from demo_lint.pipeline import (
     plan_realign,
     realign,
     recording_seconds,
+    require_v3,
     score,
     trim_idle,
 )
@@ -278,6 +279,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_inject(args: argparse.Namespace) -> int:
     settings = Settings.load(args.config)
     root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
+    require_v3(load_meta(root), "inject")
     manifest = inject(
         root,
         args.out,
@@ -303,7 +305,9 @@ def cmd_fix(args: argparse.Namespace) -> int:
     )
     root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
     checks = _drop_checks(args.drop)
-    total = len(load_meta(root).episodes)
+    source_meta = load_meta(root)
+    require_v3(source_meta, "fix")
+    total = len(source_meta.episodes)
     if args.report:
         plan = plan_fix_from_report(read_json_report(args.report), total, checks)
     else:
@@ -409,6 +413,7 @@ def cmd_realign(args: argparse.Namespace) -> int:
     )
     root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
     meta = load_meta(root)
+    require_v3(meta, "realign")
     offsets: dict[str, float] = {}
     if args.report or not args.offset:
         if args.report:
@@ -461,6 +466,7 @@ def cmd_trim(args: argparse.Namespace) -> int:
     )
     root = resolve_source(args.dataset, cache_dir=settings.hub_cache)
     meta = load_meta(root)
+    require_v3(meta, "trim")
     if args.report:
         data = read_json_report(args.report)
     else:
