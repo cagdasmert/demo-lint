@@ -58,6 +58,7 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L004", Severity.ERROR, "Camera / state desync", "episode", True),
         CheckSpec("L005", Severity.WARN, "Idle head / tail", "episode", True),
         CheckSpec("L006", Severity.ERROR, "Mid-episode freeze", "episode", True),
+        CheckSpec("L007", Severity.WARN, "Action-to-state tracking", "episode", True),
         CheckSpec("L015", Severity.ERROR, "Frozen camera", "episode", True),
         CheckSpec("L016", Severity.ERROR, "Duplicate episode", "episode", True),
         CheckSpec("L017", Severity.ERROR, "NaN / Inf values", "episode", True),
@@ -131,6 +132,19 @@ class Thresholds:
     jump_ratio: float = 6.0
     jump_min: float = 0.1
     jump_min_steps: int = 300
+    # L007: follower lag = argmax NCC of action and state velocities over tracking_min_lag ..
+    # tracking_max_lag frames; trusted when the peak is >= tracking_min_peak. An episode whose lag
+    # is more than max(tracking_lag_floor, tracking_robust_z x 1.4826 MAD) frames from the
+    # dataset median, or one of whose arm joints stays > tracking_residual_ratio x that joint's
+    # median residual (and > tracking_residual_floor of its range) from the command, is flagged
+    tracking_min_lag: int = -15
+    tracking_max_lag: int = 30
+    tracking_min_peak: float = 0.5
+    tracking_lag_floor: float = 1.5
+    tracking_robust_z: float = 5.0
+    tracking_residual_ratio: float = 3.0
+    tracking_residual_floor: float = 0.03
+    tracking_min_confident: int = 5
     # L019: a frame beyond a URDF joint limit by more than joint_limit_tol_deg (revolute) or
     # joint_limit_tol_m (prismatic); a joint over its limit in at least joint_limit_systematic
     # of the episodes points at calibration or URDF zero/units rather than at the episodes
@@ -219,6 +233,16 @@ class VideoSignal:
 
 
 @dataclass(frozen=True, slots=True)
+class Tracking:
+    """Action -> state follower lag and residual of one episode (L007)."""
+
+    lag_frames: float  # > 0: the state follows the action that many frames later
+    peak: float  # NCC of the velocities at the lag, -1..1
+    residual: FloatArray  # (len(columns),) mean |state - shifted action| per arm joint, range units
+    confident: bool  # peak >= min_peak and the lag is not on the search boundary
+
+
+@dataclass(frozen=True, slots=True)
 class LagEstimate:
     """L004 cross-correlation result for one (episode, camera).
 
@@ -267,6 +291,7 @@ class EpisodeResult:
     idle_tail_s: float | None = None
     motion: FloatArray | None = None  # (T, D) state + action in range units (L016); None: still
     action_steps: FloatArray | None = None  # (T - 1, D) |action step| in range units (L018)
+    tracking: Tracking | None = None  # follower lag and residual (L007); None: not measurable
 
 
 @dataclass(frozen=True, slots=True)

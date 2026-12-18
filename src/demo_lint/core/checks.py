@@ -14,7 +14,16 @@ from typing import Any
 
 import numpy as np
 
-from demo_lint.core import desync, duplicates, finite, jumps, limits, stillness, timestamps
+from demo_lint.core import (
+    desync,
+    duplicates,
+    finite,
+    jumps,
+    limits,
+    stillness,
+    timestamps,
+    tracking,
+)
 from demo_lint.core.stats import StatsComparison, compare_stats
 from demo_lint.types import (
     CHECKS,
@@ -84,6 +93,7 @@ def check_episode(
     thresholds: Thresholds,
     kernels: Kernels | None = None,
     joint_limits: JointLimitSpec | None = None,
+    arm_columns: Sequence[int] | None = None,
 ) -> EpisodeResult:
     """Per-episode checks. L004 is estimated here (lags) and judged later by `finalize_desync`."""
     kernels = kernels or python_kernels()
@@ -316,6 +326,21 @@ def check_episode(
         action_steps=None
         if data.action is None or action_scale is None
         else jumps.action_steps(data.action, action_scale),
+        tracking=None
+        if data.action is None
+        or data.state is None
+        or action_scale is None
+        or data.action.shape != data.state.shape
+        else tracking.estimate_tracking(
+            data.state,
+            data.action,
+            state_scale,
+            action_scale,
+            arm_columns if arm_columns is not None else range(data.state.shape[1]),
+            min_lag=th.tracking_min_lag,
+            max_lag=th.tracking_max_lag,
+            min_peak=th.tracking_min_peak,
+        ),
         motion=duplicates.episode_motion(
             data.state,
             data.action,
@@ -703,3 +728,117 @@ def joint_limit_findings(
             )
         )
     return out
+
+
+def finalize_tracking(
+    results: Sequence[EpisodeResult],
+    *,
+    fps: float,
+    thresholds: Thresholds,
+    joint_names: Sequence[str] | None = None,
+) -> tuple[list[EpisodeResult], list[Finding]]:
+    """L007: the dataset's typical follower lag and per-joint residual, then per-episode flags.
+
+    `skip` without action (or with action and state of different shape); `unknown` for an
+    episode whose lag cannot be measured, or for all when fewer than tracking_min_confident
+    episodes can. One info finding gives the typical lag.
+    """
+    th = thresholds
+    conf = [r.tracking for r in results if r.tracking is not None and r.tracking.confident]
+    enough = len(conf) >= th.tracking_min_confident
+    out: list[EpisodeResult] = []
+    notes: list[Finding] = []
+    lag = spread = 0.0
+    typical = np.zeros(0)
+    if enough:
+        lags = np.array([t.lag_frames for t in conf])
+        lag = float(np.median(lags))
+        spread = 1.4826 * float(np.median(np.abs(lags - lag)))
+        typical = np.median(np.stack([t.residual for t in conf]), axis=0)
+        notes.append(
+            Finding(
+                "L007",
+                Severity.INFO,
+                f"follower lag {lag:.2f} frames ({lag / fps * 1e3:.0f} ms) behind the action, "
+                f"spread {spread:.2f} frames over {len(conf)} episodes",
+                details={
+                    "typical_lag_frames": round(lag, 3),
+                    "typical_lag_ms": round(lag / fps * 1e3, 1),
+                    "mad_frames": round(spread, 3),
+                    "n_confident": len(conf),
+                },
+            )
+        )
+    for r in results:
+        verdicts = dict(r.verdicts)
+        findings = list(r.findings)
+        t = r.tracking
+        has_action = r.action_steps is not None or t is not None
+        if t is None:
+            verdicts["L007"] = Verdict.SKIP if not has_action else Verdict.UNKNOWN
+        elif not enough or not t.confident or t.residual.shape != typical.shape:
+            verdicts["L007"] = Verdict.UNKNOWN
+        else:
+            j = tracking.judge_tracking(
+                t,
+                lag,
+                spread,
+                typical,
+                lag_floor=th.tracking_lag_floor,
+                robust_z=th.tracking_robust_z,
+                residual_ratio=th.tracking_residual_ratio,
+                residual_floor=th.tracking_residual_floor,
+            )
+            verdicts["L007"] = Verdict.FLAG if (j.lag_flag or j.residual_flag) else Verdict.PASS
+            base = {
+                "lag_frames": round(t.lag_frames, 3),
+                "typical_lag_frames": round(lag, 3),
+                "peak": round(t.peak, 3),
+                "start_s": 0.0,
+                "duration_s": round(r.duration_s, 3),
+            }
+            if j.lag_flag:
+                findings.append(
+                    _finding(
+                        "L007",
+                        f"state follows the action {t.lag_frames:.1f} frames "
+                        f"({t.lag_frames / fps * 1e3:.0f} ms) late; the dataset's typical lag is "
+                        f"{lag:.1f} ({j.lag_deviation:+.1f} frames off)",
+                        episode=r.episode_index,
+                        details={**base, "kind": "lag"},
+                    )
+                )
+            if j.residual_flag:
+                name = _arm_name(j.residual_joint, joint_names, t.residual.shape[0])
+                res = float(t.residual[j.residual_joint])
+                findings.append(
+                    _finding(
+                        "L007",
+                        f"{name}: state stays {res * 100:.1f} % of its range from the action "
+                        f"after the lag, {j.residual_ratio:.1f}x the dataset's typical "
+                        f"{float(typical[j.residual_joint]) * 100:.1f} %",
+                        episode=r.episode_index,
+                        details={
+                            **base,
+                            "kind": "residual",
+                            "joint_name": name,
+                            "residual": round(res, 4),
+                            "residual_ratio": round(j.residual_ratio, 2),
+                        },
+                    )
+                )
+        out.append(
+            dataclasses.replace(r, verdicts=verdicts, findings=tuple(findings), tracking=None)
+        )
+    return out, notes
+
+
+def _arm_name(i: int, joint_names: Sequence[str] | None, n_arm: int) -> str:
+    """Name of the i-th arm (non-gripper) joint."""
+    if joint_names:
+        arm = [n for n in joint_names if "gripper" not in n.lower()]
+        if len(arm) == n_arm:
+            return arm[i]
+        if len(joint_names) == n_arm:
+            return joint_names[i]
+    return f"joint {i}"

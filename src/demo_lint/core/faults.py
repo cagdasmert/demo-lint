@@ -13,7 +13,20 @@ import numpy as np
 from demo_lint.errors import DemoLintError
 from demo_lint.types import FloatArray, Thresholds
 
-EPISODE_FAULTS = ("shift", "drop", "dup", "idle", "freeze", "camfreeze", "copy", "nan", "jump")
+EPISODE_FAULTS = (
+    "shift",
+    "drop",
+    "dup",
+    "idle",
+    "freeze",
+    "camfreeze",
+    "copy",
+    "nan",
+    "jump",
+    "lag",
+    "bias",
+)
+ACTION_FAULTS = ("lag", "bias")  # need an action feature
 VIDEO_FAULTS = ("camfreeze",)  # episode faults applied to a video file, not to data rows
 COPY_FAULTS = ("copy",)  # the episode is replaced by another episode (data and video)
 DATASET_FAULTS = ("stale",)
@@ -23,7 +36,8 @@ DATASET_FAULTS = ("stale",)
 class FaultSpec:
     kind: str
     param: float  # frames: shift/drop/dup/copy (copy: head frames trimmed); seconds:
-    # idle/freeze/camfreeze; fraction: stale; cells: nan; joint-range units: jump
+    # idle/freeze/camfreeze; fraction: stale; cells: nan; joint-range units: jump/bias;
+    # frames: lag (the action is moved that many frames earlier, so the state lags it more)
 
     def label(self) -> str:
         unit = "s" if self.kind in ("idle", "freeze", "camfreeze") else ""
@@ -69,6 +83,10 @@ def expected_checks(fault: FaultSpec, th: Thresholds) -> tuple[str, ...]:
         return ("L017",) if p >= 1 else ()
     if k == "jump":  # the pipeline drops it when the spike is not above the joint's threshold
         return ("L018",)
+    if k == "lag":
+        return ("L007",) if abs(p) > th.tracking_lag_floor else ()
+    if k == "bias":
+        return ("L007",) if p >= 1.2 * th.tracking_residual_floor else ()
     if k == "stale":
         return ("L013",)
     raise DemoLintError(f"unknown fault {k}")
@@ -78,26 +96,31 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
     """Checks that may legitimately fire as a side effect of the fault (neither TP nor FP).
 
     shift: edge padding adds |k| still frames to the idle head/tail (L005).
-    drop/dup: rows after the edit are misaligned with the video by n frames (L004); drop
+    drop/dup: rows after the edit are misaligned with the video by n frames (L004), and the
+    missing or repeated command breaks the follower's timing around the edit (L007); drop
     squeezes n frames of motion into one step (L018); dup lengthens the episode, which can
     tip a short episode without motion over the idle threshold (L005).
-    idle/freeze: the video still shows the motion that was overwritten in the data (L004).
+    idle/freeze: the video still shows the motion that was overwritten in the data (L004);
+    a frozen state stops following the action, and the injected still head holds state and
+    action at row m's values, which differ by the follower's lag (L007).
     camfreeze: the frozen picture removes video motion from the correlation (L004).
     copy: the copy inherits whatever the original episode carries (every episode check).
-    nan: the interpolated gap can read as a short freeze or a step (L004-L006, L018).
+    nan: the interpolated gap can read as a short freeze or a step (L004-L007, L018).
     jump: a one-frame spike in the action is a burst of action motion (L004, L006).
+    lag: edge padding adds still action frames at the end (L005).
     """
     if fault.kind in COPY_FAULTS:
         return ("L001", "L002", "L003", "L004", "L005", "L006", "L015")
     return {
         "shift": ("L005",),
-        "drop": ("L004", "L018"),
-        "dup": ("L004", "L005"),
-        "idle": ("L004",),
-        "freeze": ("L004",),
+        "drop": ("L004", "L007", "L018"),
+        "dup": ("L004", "L005", "L007"),
+        "idle": ("L004", "L007"),
+        "freeze": ("L004", "L007"),
         "camfreeze": ("L004",),
-        "nan": ("L004", "L005", "L006", "L018"),
+        "nan": ("L004", "L005", "L006", "L007", "L018"),
         "jump": ("L004", "L006"),
+        "lag": ("L005",),
     }.get(fault.kind, ())
 
 
@@ -145,13 +168,15 @@ def apply_fault(
     action_key: str | None,
     joint: int = 0,
     joint_range: float = 1.0,
+    action_scale: FloatArray | None = None,
 ) -> dict[str, FloatArray]:
     """Return a corrupted copy of one episode's columns (every array has T rows).
 
     Rows may be removed (drop) or inserted (dup); the caller renumbers `index`/`frame_index`.
     nan and jump hit action column `joint` (state if there is no action) mid-episode; jump
     moves one frame by param x `joint_range`, towards the middle of the joint's travel in
-    the episode so the spike stays a plausible position.
+    the episode so the spike stays a plausible position. lag moves the action `param` frames
+    earlier (edge-padded); bias adds param x `action_scale` to every action joint.
     """
     out = {k: v.copy() for k, v in cols.items()}
     n = out["timestamp"].shape[0]
@@ -191,6 +216,15 @@ def apply_fault(
             mid = 0.5 * (x[:, joint].max() + x[:, joint].min())
             sign = 1.0 if x[p, joint] <= mid else -1.0
             x[p, joint] += sign * fault.param * joint_range
+    elif fault.kind in ACTION_FAULTS:
+        if not action_key or action_key not in out:
+            raise DemoLintError(f"{fault.kind} needs an action feature")
+        if fault.kind == "lag":
+            out[action_key] = shift_rows(out[action_key], int(fault.param))
+        else:
+            a = out[action_key].reshape(n, -1)
+            scale = np.ones(a.shape[1]) if action_scale is None else action_scale
+            a += fault.param * scale
     elif fault.kind in VIDEO_FAULTS + COPY_FAULTS:
         pass  # the pipeline edits the video file or copies another episode
     else:

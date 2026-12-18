@@ -1,7 +1,7 @@
 [
  {
   "dataset": "lerobot__svla_so101_pickplace",
-  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,stale:0.1",
+  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,lag:2,bias:0.05,stale:0.1",
   "scores": {
    "L001": {
     "check": "L001",
@@ -45,6 +45,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -54,7 +61,7 @@
    },
    "L016": {
     "check": "L016",
-    "tp": 4,
+    "tp": 3,
     "fp": 0,
     "fn": 0,
     "excluded": 0
@@ -73,6 +80,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -84,7 +98,7 @@
  },
  {
   "dataset": "lerobot__svla_so101_pickplace",
-  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,stale:0.2",
+  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2",
   "scores": {
    "L001": {
     "check": "L001",
@@ -128,6 +142,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -156,6 +177,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -167,7 +195,7 @@
  },
  {
   "dataset": "lerobot__svla_so101_pickplace",
-  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,stale:0.3",
+  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,lag:6,bias:0.2,stale:0.3",
   "scores": {
    "L001": {
     "check": "L001",
@@ -211,6 +239,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -220,7 +255,7 @@
    },
    "L016": {
     "check": "L016",
-    "tp": 4,
+    "tp": 3,
     "fp": 0,
     "fn": 0,
     "excluded": 0
@@ -239,6 +274,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -250,7 +292,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_pickplace",
-  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,stale:0.1",
+  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,lag:2,bias:0.05,stale:0.1",
   "scores": {
    "L001": {
     "check": "L001",
@@ -294,6 +336,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -303,7 +352,7 @@
    },
    "L016": {
     "check": "L016",
-    "tp": 4,
+    "tp": 3,
     "fp": 0,
     "fn": 0,
     "excluded": 0
@@ -322,6 +371,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -333,7 +389,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_pickplace",
-  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,stale:0.2",
+  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2",
   "scores": {
    "L001": {
     "check": "L001",
@@ -377,6 +433,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -405,6 +468,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -416,7 +486,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_pickplace",
-  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,stale:0.3",
+  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,lag:6,bias:0.2,stale:0.3",
   "scores": {
    "L001": {
     "check": "L001",
@@ -460,6 +530,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -469,7 +546,7 @@
    },
    "L016": {
     "check": "L016",
-    "tp": 4,
+    "tp": 3,
     "fp": 0,
     "fn": 0,
     "excluded": 0
@@ -484,6 +561,13 @@
    "L018": {
     "check": "L018",
     "tp": 4,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
     "fp": 0,
     "fn": 0,
     "excluded": 0
@@ -499,7 +583,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_stacking",
-  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,stale:0.1",
+  "severity": "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,lag:2,bias:0.05,stale:0.1",
   "scores": {
    "L001": {
     "check": "L001",
@@ -543,6 +627,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 7,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 5
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -571,6 +662,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -582,7 +680,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_stacking",
-  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,stale:0.2",
+  "severity": "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2",
   "scores": {
    "L001": {
     "check": "L001",
@@ -626,6 +724,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 5
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -654,6 +759,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
    "L013": {
     "check": "L013",
     "tp": 1,
@@ -665,7 +777,7 @@
  },
  {
   "dataset": "lerobot__svla_so100_stacking",
-  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,stale:0.3",
+  "severity": "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,lag:6,bias:0.2,stale:0.3",
   "scores": {
    "L001": {
     "check": "L001",
@@ -709,6 +821,13 @@
     "fn": 0,
     "excluded": 0
    },
+   "L007": {
+    "check": "L007",
+    "tp": 8,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 5
+   },
    "L015": {
     "check": "L015",
     "tp": 4,
@@ -733,6 +852,13 @@
    "L018": {
     "check": "L018",
     "tp": 4,
+    "fp": 0,
+    "fn": 0,
+    "excluded": 0
+   },
+   "L019": {
+    "check": "L019",
+    "tp": 0,
     "fp": 0,
     "fn": 0,
     "excluded": 0

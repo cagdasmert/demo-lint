@@ -21,7 +21,8 @@ def test_clean_dataset_passes_everything(small_dataset: Path) -> None:
     r = lint(small_dataset, SETTINGS)
     assert not r.findings
     assert all(
-        v == (Verdict.SKIP if c == "L019" else Verdict.PASS)  # L019 needs a URDF
+        # L019 needs a URDF; L007 needs >= 5 episodes to know the typical follower lag
+        v == {"L019": Verdict.SKIP, "L007": Verdict.UNKNOWN}.get(c, Verdict.PASS)
         for e in r.episodes
         for c, v in e.verdicts.items()
     )
@@ -80,6 +81,7 @@ def test_report_json_schema(small_dataset: Path) -> None:
         "L004",
         "L005",
         "L006",
+        "L007",
         "L015",
         "L016",
         "L017",

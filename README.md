@@ -23,7 +23,7 @@ uv sync --all-extras         # + Rust kernels (rust/, built by maturin) + lerobo
 demo-lint check lerobot/svla_so101_pickplace                 # Hub repo id (downloaded once)
 demo-lint check ./data/my_so101_pick --fail-on error         # CI: exit 1 on any error
 demo-lint check ./data/my_so101_pick --out out/report        # report.json + report.html
-demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,stale:0.2 --out ./corrupt
+demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2 --out ./corrupt
 demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseline out/clean/report.json
 demo-lint check ./data/my_so101_pick --urdf so101_new_calib.urdf   # + joint limits (L019)
 demo-lint fix ./data/my_so101_pick --drop L003,L004,L006,L015,L016,L017 --recompute-stats --out ./data/my_so101_pick_clean

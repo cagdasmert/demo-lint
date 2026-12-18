@@ -20,10 +20,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
-from demo_lint.core import checks, finite, jumps, limits, stillness, synthetic
+from demo_lint.core import checks, finite, jumps, limits, stillness, synthetic, tracking
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
+    ACTION_FAULTS,
     COPY_FAULTS,
     DATASET_FAULTS,
     EPISODE_FAULTS,
@@ -246,6 +247,11 @@ def lint(
     state_dims = meta.features[meta.state_key].shape[0] if meta.state_key else 0
     action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
     joint_limits, limit_notes = joint_limit_spec(meta, settings)
+    arm_cols = (
+        tracking.arm_columns(meta.features[meta.action_key].names, action_dims)
+        if meta.action_key
+        else None
+    )
     scales = motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)
     state_scale = scales.get(meta.state_key or "", np.ones(state_dims))
     action_scale = scales.get(meta.action_key or "", np.ones(action_dims))
@@ -266,6 +272,7 @@ def lint(
             thresholds=th,
             kernels=kernels,
             joint_limits=joint_limits,
+            arm_columns=arm_cols,
         )
 
     workers = settings.resolved_workers()
@@ -295,6 +302,10 @@ def lint(
     }
     results = checks.finalize_duplicates(results, segments, fps=meta.fps, thresholds=th)
     action_names = meta.features[meta.action_key].names if meta.action_key else None
+    results, tracking_notes = checks.finalize_tracking(
+        results, fps=meta.fps, thresholds=th, joint_names=action_names
+    )
+    dataset_findings += tracking_notes
     results = checks.finalize_jumps(results, fps=meta.fps, thresholds=th, joint_names=action_names)
     dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
     dataset_findings += limit_notes
@@ -387,6 +398,11 @@ def inject(
         else (0, 1.0, 0.0)
     )
     source_cols = {a: _episode_columns(meta, a) for a in originals.values()}
+    action_scale = (
+        motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)[meta.action_key]
+        if meta.action_key and any(f.kind == "bias" for f in assignment.values())
+        else None
+    )
 
     shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", *EDIT_MANIFESTS))
     out_meta = load_meta(out)
@@ -418,6 +434,7 @@ def inject(
             action_key=meta.action_key,
             joint=joint,
             joint_range=joint_range,
+            action_scale=action_scale,
         )
 
     lengths, per_episode_cols = _rewrite_data(out_meta, corrupt)
@@ -464,6 +481,7 @@ def inject(
                 if arm_moves.get(ep, True)
                 and (f.kind not in COPY_FAULTS or ep in originals)
                 and (f.kind != "jump" or (f.param >= JUMP_MARGIN * jump_limit and lengths[ep] >= 3))
+                and (f.kind not in ACTION_FAULTS or lengths[ep] >= 2 * th.tracking_max_lag + 8)
                 else [],
                 "allowed": list(allowed_checks(f)),
             }

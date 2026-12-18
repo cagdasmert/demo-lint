@@ -23,9 +23,9 @@ from demo_lint.io.json_report import report_to_dict
 from demo_lint.pipeline import inject, lint, score
 
 SEVERITIES = [
-    "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,stale:0.1",
-    "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,stale:0.2",
-    "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,stale:0.3",
+    "shift:2,drop:1,dup:1,idle:1.5s,freeze:0.6s,camfreeze:0.6s,copy:0,nan:1,jump:0.3,lag:2,bias:0.05,stale:0.1",
+    "shift:3,drop:2,dup:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,nan:3,jump:0.5,lag:3,bias:0.1,stale:0.2",
+    "shift:5,drop:5,dup:4,idle:3s,freeze:1.5s,camfreeze:2s,copy:12,nan:10,jump:1,lag:6,bias:0.2,stale:0.3",
 ]
 TARGET = {"precision": 0.90, "recall": 0.95}
 SWEEP_SHIFTS = (-3, -2, 2, 3, 5)
