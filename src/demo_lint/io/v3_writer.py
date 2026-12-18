@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from av.video.stream import VideoStream
 
+from demo_lint.errors import DatasetFormatError
 from demo_lint.types import FloatArray, GrayU8
 
 
@@ -126,6 +127,44 @@ def encode_video(
             n += 1
         for packet in stream.encode(None):
             out.mux(packet)
+    return n
+
+
+def freeze_video_windows(path: Path, windows: Sequence[tuple[float, float]], fps: float) -> int:
+    """Re-encode the video at `path` (libx264) so every [t0, t1) window shows the frame at t0.
+
+    Frames must sit at n / fps (as in LeRobot v3 files); timing is kept, so the episodes' from/to
+    timestamps stay valid. Every frame is re-encoded, which is lossy: the corruption injector's
+    camfreeze fault only. Returns the number of frames written.
+    """
+    half = 0.5 / fps
+    spans = sorted(windows)
+    with av.open(str(path)) as inp:
+        stream = inp.streams.video[0]
+        width, height = stream.codec_context.width, stream.codec_context.height
+        tb = float(stream.time_base) if stream.time_base else 1.0 / fps
+
+        def frames() -> Iterable[npt.NDArray[np.uint8]]:
+            held: npt.NDArray[np.uint8] | None = None
+            for n, frame in enumerate(inp.decode(stream)):
+                t = float(frame.pts or 0) * tb
+                if abs(t - n / fps) > half:
+                    raise DatasetFormatError(
+                        f"{path}: frame {n} at {t:.4f} s, not n/fps; cannot re-encode in place"
+                    )
+                rgb = np.asarray(frame.to_ndarray(format="rgb24"), dtype=np.uint8)
+                inside = any(t0 - half <= t < t1 - half for t0, t1 in spans)
+                if not inside:
+                    held = None
+                    yield rgb
+                    continue
+                if held is None:
+                    held = rgb
+                yield held
+
+        tmp = path.with_name(path.stem + ".refreeze.mp4")
+        n = encode_video(tmp, frames(), fps=fps, width=width, height=height)
+    tmp.replace(path)
     return n
 
 

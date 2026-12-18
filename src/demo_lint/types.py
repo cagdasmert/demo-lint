@@ -58,6 +58,7 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L004", Severity.ERROR, "Camera / state desync", "episode", True),
         CheckSpec("L005", Severity.WARN, "Idle head / tail", "episode", True),
         CheckSpec("L006", Severity.ERROR, "Mid-episode freeze", "episode", True),
+        CheckSpec("L015", Severity.ERROR, "Frozen camera", "episode", True),
         CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
     )
 }
@@ -97,6 +98,14 @@ class Thresholds:
     freeze_state_tol: float = 1e-6  # in units of joint range
     freeze_action_eps: float = 0.02
     freeze_response_s: float = 0.2  # follower response time excluded from action travel
+    # L015: a camera's picture unchanged for longer than camera_freeze_min_s (first vs last frame
+    # of the window, 64x48 gray mean |diff| < camera_freeze_eps gray levels for a 640x480 camera,
+    # scaled by sqrt(640*480 / pixels) for others) while state or action travel more than
+    # camera_freeze_travel range units over the window's inner rows
+    camera_freeze_min_s: float = 0.5
+    camera_freeze_eps: float = 0.2
+    camera_freeze_travel: float = 0.05
+    camera_repeat_info_rate: float = 0.05  # report a camera repeating this share of frames (info)
     # L013: relative difference between stats.json and recomputed stats
     stats_rel_tol: float = 0.01
 
@@ -172,6 +181,9 @@ class VideoSignal:
     n_frames: int
     energy: FloatArray  # (n_frames - 1,) mean |I_t - I_{t-1}| on 64x48 gray
     thumbnail_jpeg: bytes | None = None
+    span_energy: FloatArray | None = None  # (n_frames - span,) mean |I_t - I_{t-span}| (L015)
+    span: int = 0
+    source_pixels: int = 0  # width * height of the camera video (0: unknown)
 
 
 @dataclass(frozen=True, slots=True)

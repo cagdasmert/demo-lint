@@ -216,7 +216,7 @@ async function open(i, opts = {}) {
   const q = S.queue[i];
   renderList();
   const main = $('main'); main.innerHTML = '';
-  const dsf = S.dataset_findings.filter(f => f.check === 'L004' || f.check === 'L013');
+  const dsf = S.dataset_findings.filter(f => ['L004', 'L013', 'L015'].includes(f.check));
   if (dsf.length) {
     const box = el('div', {class: 'dsf'}, main);
     for (const f of dsf) { const p = el('div', {}, box); el('b', {text: f.check + ' '}, p);

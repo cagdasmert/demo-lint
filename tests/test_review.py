@@ -37,6 +37,10 @@ def test_marks_point_at_the_flagged_moments() -> None:
     assert [(m["t0"], m["t1"]) for m in idle] == [(8.0, 10.0)]  # only the side that is trimmed
     frz = finding_marks(_f("L006", start_s=3.0, duration_s=0.8), fps=30.0, duration_s=10.0)
     assert [(m["t0"], m["t1"]) for m in frz] == [(3.0, 3.8)]
+    cam = finding_marks(
+        _f("L015", start_s=4.0, duration_s=1.0) | {"camera": "wrist"}, fps=30.0, duration_s=10.0
+    )
+    assert [(m["t0"], m["t1"], m["label"]) for m in cam] == [(4.0, 5.0, "wrist frozen")]
     assert finding_marks(_f("L004", lag_frames=3.0), fps=30.0, duration_s=10.0) == []
 
 

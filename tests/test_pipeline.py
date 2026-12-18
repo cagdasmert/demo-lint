@@ -69,7 +69,15 @@ def test_report_json_schema(small_dataset: Path) -> None:
         "findings",
         "episodes",
     }
-    assert set(d["episodes"][0]["verdicts"]) == {"L001", "L002", "L003", "L004", "L005", "L006"}
+    assert set(d["episodes"][0]["verdicts"]) == {
+        "L001",
+        "L002",
+        "L003",
+        "L004",
+        "L005",
+        "L006",
+        "L015",
+    }
     json.dumps(d)
 
 

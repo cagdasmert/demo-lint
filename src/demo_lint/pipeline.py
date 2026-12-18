@@ -19,16 +19,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
-from demo_lint.core import checks, synthetic
+from demo_lint.core import checks, stillness, synthetic
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
     DATASET_FAULTS,
     EPISODE_FAULTS,
+    VIDEO_FAULTS,
     FaultSpec,
     allowed_checks,
     apply_fault,
     expected_checks,
+    video_freeze_rows,
 )
 from demo_lint.core.stats import RunningStats
 from demo_lint.errors import DemoLintError, MissingDependencyError
@@ -99,9 +101,10 @@ def joint_scale(stats: dict[str, FloatArray] | None, dims: int) -> FloatArray:
 
 
 def episode_signals(
-    ep: EpisodeMeta, meta: DatasetMeta, *, thumbnails: bool, kernels: Kernels
+    ep: EpisodeMeta, meta: DatasetMeta, *, thumbnails: bool, kernels: Kernels, span: int = 15
 ) -> list[VideoSignal]:
-    """Decode every camera segment of one episode to motion energy (+ optional thumbnail)."""
+    """Decode every camera segment of one episode to motion energy, the `span`-frame picture
+    change used by L015 (plain numpy for every backend), and an optional thumbnail."""
     out = []
     for cam in meta.video_keys:
         seg = decode_gray_segment(ep.videos[cam], meta.fps, thumbnail=thumbnails, threads=1)
@@ -111,6 +114,9 @@ def episode_signals(
                 n_frames=int(seg.frames.shape[0]),
                 energy=kernels.video_motion_energy(seg.frames),
                 thumbnail_jpeg=seg.thumbnail_jpeg,
+                span_energy=stillness.span_motion_energy(seg.frames, span),
+                span=span,
+                source_pixels=seg.source_pixels,
             )
         )
     return out
@@ -136,9 +142,12 @@ def lint(
     action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
     state_scale = joint_scale(recomputed.get(meta.state_key or ""), state_dims)
     action_scale = joint_scale(recomputed.get(meta.action_key or ""), action_dims)
+    span = checks.camera_freeze_span(meta.fps, th)
 
     def job(ep: EpisodeMeta, data: EpisodeData) -> EpisodeResult:
-        videos = episode_signals(ep, meta, thumbnails=settings.thumbnails, kernels=kernels)
+        videos = episode_signals(
+            ep, meta, thumbnails=settings.thumbnails, kernels=kernels, span=span
+        )
         return checks.check_episode(
             data,
             videos,
@@ -172,6 +181,7 @@ def lint(
 
     results.sort(key=lambda r: r.episode_index)
     results, dataset_findings = checks.finalize_desync(results, fps=meta.fps, thresholds=th)
+    dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
     l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
     dataset_findings += stat_findings
     dataset_verdicts = {
@@ -259,17 +269,28 @@ def inject(
     if state_key is None:
         raise DemoLintError("dataset has no observation.state; cannot inject faults")
 
+    frozen_rows: dict[int, tuple[int, int]] = {}  # camfreeze episode -> (first row, rows)
+    frozen_motion: dict[int, tuple[FloatArray, FloatArray | None]] = {}  # -> (state, action)
+
     def corrupt(ep: int, cols: dict[str, FloatArray]) -> dict[str, FloatArray] | None:
         if ep not in assignment:
             return None
+        fault = assignment[ep]
+        if fault.kind in VIDEO_FAULTS:
+            action = cols.get(meta.action_key) if meta.action_key else None
+            frozen_rows[ep] = video_freeze_rows(cols[state_key], action, fault.param, meta.fps)
+            frozen_motion[ep] = (cols[state_key], action)
+            return None
         return apply_fault(
-            cols, assignment[ep], fps=meta.fps, state_key=state_key, action_key=meta.action_key
+            cols, fault, fps=meta.fps, state_key=state_key, action_key=meta.action_key
         )
 
     lengths, per_episode_cols = _rewrite_data(out_meta, corrupt)
     _rewrite_episode_meta(out_meta, lengths, per_episode_cols)
+    frozen_camera = _freeze_cameras(out_meta, frozen_rows)
     final = load_meta(out)
     stats = recompute_stats(final, include_bookkeeping=True)
+    arm_moves = _arm_moves_while_frozen(final, stats, frozen_rows, frozen_motion, th)
     for f in ds_faults:  # stale: stats as computed before the last `param` of episodes existed
         keep = final.episodes[: max(1, round(len(final.episodes) * (1 - f.param)))]
         subset = dataclasses.replace(final, episodes=keep)
@@ -280,6 +301,8 @@ def inject(
     info_path = out / "meta" / "info.json"
     info = json.loads(info_path.read_text())
     info["total_frames"] = int(sum(lengths.values()))
+    if frozen_camera:  # re-encoded with libx264
+        info["features"][frozen_camera].setdefault("info", {})["video.codec"] = "h264"
     v3_writer.write_json(info_path, info)
 
     manifest: dict[str, Any] = {
@@ -293,9 +316,19 @@ def inject(
                 "fault": f.kind,
                 "param": f.param,
                 "label": f.label(),
-                "expected": list(expected_checks(f, th)),
+                "expected": list(expected_checks(f, th)) if arm_moves.get(ep, True) else [],
                 "allowed": list(allowed_checks(f)),
             }
+            | (
+                {
+                    "camera": frozen_camera,
+                    "start_s": round(frozen_rows[ep][0] / meta.fps, 3),
+                    "frozen_frames": frozen_rows[ep][1],
+                    "arm_moves": arm_moves[ep],
+                }
+                if ep in frozen_rows
+                else {}
+            )
             for ep, f in sorted(assignment.items())
         ],
         "dataset": [
@@ -313,6 +346,66 @@ def inject(
 
 
 EpisodeTransform = Callable[[int, dict[str, FloatArray]], dict[str, FloatArray] | None]
+
+
+def _arm_moves_while_frozen(
+    meta: DatasetMeta,
+    stats: dict[str, dict[str, FloatArray]],
+    frozen_rows: dict[int, tuple[int, int]],
+    motion: dict[int, tuple[FloatArray, FloatArray | None]],
+    th: Thresholds,
+) -> dict[int, bool]:
+    """Whether L015 can see each camfreeze: it needs arm motion inside the frozen stretch.
+
+    Episodes without motion where the injector put the freeze (a robot standing still for the
+    whole episode) hold a frozen picture of a still scene, which is not a fault. The detector's
+    own window rule decides, with a span energy of zero (a perfectly frozen picture).
+    """
+    if not frozen_rows or meta.state_key is None:
+        return {}
+    dims = meta.features[meta.state_key].shape[0]
+    state_scale = joint_scale(stats.get(meta.state_key), dims)
+    action_scale = None
+    if meta.action_key is not None:
+        action_scale = joint_scale(
+            stats.get(meta.action_key), meta.features[meta.action_key].shape[0]
+        )
+    span = checks.camera_freeze_span(meta.fps, th)
+    out = {}
+    for ep, (start, rows) in frozen_rows.items():
+        state, action = motion[ep]
+        window = slice(start, start + rows)
+        hits = stillness.find_video_freezes(
+            np.zeros(max(rows - span, 0)),
+            span,
+            state[window],
+            state_scale,
+            eps=1.0,
+            travel_eps=th.camera_freeze_travel,
+            action=None if action is None else action[window],
+            action_scale=action_scale,
+        )
+        out[ep] = bool(hits)
+    return out
+
+
+def _freeze_cameras(meta: DatasetMeta, frozen_rows: dict[int, tuple[int, int]]) -> str | None:
+    """Freeze the first camera's picture over each episode's rows; returns that camera."""
+    if not frozen_rows:
+        return None
+    if not meta.video_keys:
+        raise DemoLintError("camfreeze needs a video feature; the dataset has none")
+    cam = meta.video_keys[0]
+    by_file: dict[Path, list[tuple[float, float]]] = {}
+    for e in meta.episodes:
+        if e.episode_index in frozen_rows:
+            start, rows = frozen_rows[e.episode_index]
+            seg = e.videos[cam]
+            t0 = seg.from_s + start / meta.fps
+            by_file.setdefault(seg.path, []).append((t0, t0 + rows / meta.fps))
+    for path, windows in by_file.items():
+        v3_writer.freeze_video_windows(path, windows, meta.fps)
+    return cam
 
 
 def _rewrite_data(

@@ -33,6 +33,7 @@ class GraySegment:
     frames: GrayU8  # (N, H, W) uint8
     pts_s: npt.NDArray[np.float64]  # (N,) float64 presentation times, seconds, file timeline
     thumbnail_jpeg: bytes | None
+    source_pixels: int = 0  # width * height of the decoded video before downscaling
 
 
 def decode_gray_segment(
@@ -59,6 +60,7 @@ def decode_gray_segment(
         stream = container.streams.video[0]
         _configure_decoder(stream, threads, segment)
         tb = float(stream.time_base) if stream.time_base else 1.0 / fps
+        source_pixels = int(stream.codec_context.width or 0) * int(stream.codec_context.height or 0)
         if segment.from_s > 0:
             container.seek(int(max(segment.from_s - 1.0, 0.0) / tb), stream=stream, backward=True)
         out: list[npt.NDArray[np.uint8]] = []
@@ -83,7 +85,9 @@ def decode_gray_segment(
     finally:
         container.close()
     frames = np.stack(out) if out else np.zeros((0, height, width), dtype=np.uint8)
-    return GraySegment(np.ascontiguousarray(frames), np.asarray(pts, dtype=np.float64), thumb)
+    return GraySegment(
+        np.ascontiguousarray(frames), np.asarray(pts, dtype=np.float64), thumb, source_pixels
+    )
 
 
 def encode_jpeg(frame: av.VideoFrame, *, size: tuple[int, int] = THUMB_SIZE) -> bytes:

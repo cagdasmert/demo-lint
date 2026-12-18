@@ -1,4 +1,4 @@
-"""L005 idle head/tail and L006 mid-episode freeze. Depends on: numpy.
+"""L005 idle head/tail, L006 mid-episode freeze, L015 frozen camera. Depends on: numpy.
 
 Both work in units of joint range (`scale`, one value per joint) so thresholds are unit-free:
 SO-101 joints in degrees and a gripper in 0..100 use the same eps.
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from demo_lint.types import FloatArray
+from demo_lint.types import FloatArray, GrayU8
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +24,98 @@ class Freeze:
     start_row: int
     n_frames: int
     action_travel: float  # max over joints of (max - min) of action within the run, range units
+
+
+@dataclass(frozen=True, slots=True)
+class VideoFreeze:
+    start_frame: int
+    n_frames: int  # frames showing the same picture
+    travel: float  # max over joints of state or action travel during the run, range units
+
+
+def span_motion_energy(frames: GrayU8, span: int) -> FloatArray:
+    """mean |I_t - I_{t-span}| over pixels: how much the picture changed over `span` frames.
+
+    frames: (N, H, W) uint8 -> (N - span,) float64 (empty if N <= span).
+    """
+    if span < 1 or frames.shape[0] <= span:
+        return np.zeros(0)
+    f = frames.astype(np.int16)
+    out: FloatArray = np.abs(f[span:] - f[:-span]).mean(axis=(1, 2)).astype(np.float64)
+    return out
+
+
+REFERENCE_PIXELS = 640 * 480
+
+
+def freeze_eps(eps: float, source_pixels: int) -> float:
+    """`eps` (set for a 640x480 camera) for a camera of `source_pixels` pixels.
+
+    Downscaling to 64x48 averages sensor noise and codec flicker over the pixels of each block,
+    so both shrink like 1 / sqrt(pixels per block): a 160x120 camera's floor is 4x higher.
+    """
+    if source_pixels <= 0:
+        return eps
+    return eps * float(np.sqrt(REFERENCE_PIXELS / source_pixels))
+
+
+def find_video_freezes(
+    span_energy: FloatArray,
+    span: int,
+    state: FloatArray | None,
+    scale: FloatArray,
+    *,
+    eps: float = 0.2,
+    travel_eps: float = 0.05,
+    action: FloatArray | None = None,
+    action_scale: FloatArray | None = None,
+) -> list[VideoFreeze]:
+    """Stretches of >= span + 1 frames whose picture does not change while the arm moves.
+
+    span_energy[t] = mean |I_{t+span} - I_t| (see `span_motion_energy`). The first and last
+    picture of a window are compared, not neighbouring frames: lossy codecs make a frozen
+    picture flicker slightly (a keyframe redraws it), and a camera that repeats every other
+    frame has zero neighbour differences although its picture moves. A window is frozen when
+    that difference is below `eps` gray levels while state or action travels more than
+    `travel_eps` range units in it: a frozen picture of a still scene is still correct. Travel
+    is measured on the inner rows only (span // 5 dropped at each end), so a camera running a
+    few frames late does not read as frozen at the onset of motion; that is L004's finding.
+    Frozen windows that overlap or touch are merged. state, action: (T, D) rows aligned with
+    frames.
+    """
+    if state is None or span_energy.size == 0:
+        return []
+    moving = [_norm(state, scale)]
+    if action is not None and action.shape[0] == state.shape[0]:
+        moving.append(_norm(action, scale if action_scale is None else action_scale))
+    n = min(span_energy.size, state.shape[0] - span)
+    edge = span // 5
+    spans: list[tuple[int, int, float]] = []  # (first frame, last frame, travel)
+    for t in range(max(n, 0)):
+        if span_energy[t] >= eps:
+            continue
+        hi = t + span + 1
+        lo_r, hi_r = t + edge, hi - edge
+        travel = max(
+            float((m[lo_r:hi_r].max(axis=0) - m[lo_r:hi_r].min(axis=0)).max()) for m in moving
+        )
+        if travel <= travel_eps:
+            continue
+        if spans and t <= spans[-1][1] + 1:
+            first, _, tr = spans[-1]
+            spans[-1] = (first, hi - 1, max(tr, travel))
+        else:
+            spans.append((t, hi - 1, travel))
+    return [VideoFreeze(a, b - a + 1, tr) for a, b, tr in spans]
+
+
+def repeated_frame_rate(energy: FloatArray) -> float:
+    """Fraction of consecutive frame pairs that decode identically (energy exactly 0).
+
+    Exact, not below an eps: a near-static scene still has sensor noise, while a repeated frame
+    (frame-rate conversion, a dropped frame filled by the recorder) decodes to the same pixels.
+    """
+    return float((energy <= 0.0).mean()) if energy.size else 0.0
 
 
 def _norm(x: FloatArray, scale: FloatArray) -> FloatArray:

@@ -52,11 +52,10 @@ def finding_marks(finding: dict[str, Any], fps: float, duration_s: float) -> lis
             marks.append(
                 {"t0": duration_s - tail, "t1": duration_s, "label": f"idle tail {tail:.1f} s"}
             )
-    elif check == "L006" and d.get("start_s") is not None:
+    elif check in ("L006", "L015") and d.get("start_s") is not None:
         t0 = float(d["start_s"])
-        marks.append(
-            {"t0": t0, "t1": t0 + float(d.get("duration_s") or 0), "label": "state frozen"}
-        )
+        what = "state frozen" if check == "L006" else f"{finding.get('camera') or 'camera'} frozen"
+        marks.append({"t0": t0, "t1": t0 + float(d.get("duration_s") or 0), "label": what})
     for m in marks:
         m["check"] = check
         m["t0"], m["t1"] = round(max(0.0, m["t0"]), 3), round(min(duration_s, m["t1"]), 3)

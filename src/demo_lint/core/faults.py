@@ -13,17 +13,18 @@ import numpy as np
 from demo_lint.errors import DemoLintError
 from demo_lint.types import FloatArray, Thresholds
 
-EPISODE_FAULTS = ("shift", "drop", "dup", "idle", "freeze")
+EPISODE_FAULTS = ("shift", "drop", "dup", "idle", "freeze", "camfreeze")
+VIDEO_FAULTS = ("camfreeze",)  # episode faults applied to a video file, not to data rows
 DATASET_FAULTS = ("stale",)
 
 
 @dataclass(frozen=True, slots=True)
 class FaultSpec:
     kind: str
-    param: float  # frames for shift/drop/dup, seconds for idle/freeze, fraction for stale
+    param: float  # frames for shift/drop/dup, seconds for idle/freeze/camfreeze, fraction: stale
 
     def label(self) -> str:
-        unit = "s" if self.kind in ("idle", "freeze") else ""
+        unit = "s" if self.kind in ("idle", "freeze", "camfreeze") else ""
         return f"{self.kind}:{self.param:g}{unit}"
 
 
@@ -31,7 +32,7 @@ _SPEC = r"^(?P<kind>[a-z]+):(?P<val>-?[0-9.]+)(?P<unit>s|ms)?$"
 
 
 def parse_faults(spec: str) -> list[FaultSpec]:
-    """'shift:3,drop:2,idle:2s,freeze:0.8s,dup:2,stale:0.2' -> FaultSpecs."""
+    """'shift:3,drop:2,idle:2s,freeze:0.8s,dup:2,camfreeze:1s,stale:0.2' -> FaultSpecs."""
     out = []
     for part in filter(None, (p.strip() for p in spec.split(","))):
         m = re.match(_SPEC, part)
@@ -58,6 +59,8 @@ def expected_checks(fault: FaultSpec, th: Thresholds) -> tuple[str, ...]:
         return ("L005",) if p > th.idle_min_s else ()
     if k == "freeze":
         return ("L006",) if p > th.freeze_min_s else ()
+    if k == "camfreeze":
+        return ("L015",) if p > th.camera_freeze_min_s else ()
     if k == "stale":
         return ("L013",)
     raise DemoLintError(f"unknown fault {k}")
@@ -69,6 +72,7 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
     shift: edge padding adds |k| still frames to the idle head/tail (L005).
     drop/dup: rows after the edit are misaligned with the video by n frames (L004).
     idle/freeze: the video still shows the motion that was overwritten in the data (L004).
+    camfreeze: the frozen picture removes video motion from the correlation (L004).
     """
     return {
         "shift": ("L005",),
@@ -76,6 +80,7 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
         "dup": ("L004",),
         "idle": ("L004",),
         "freeze": ("L004",),
+        "camfreeze": ("L004",),
     }.get(fault.kind, ())
 
 
@@ -87,6 +92,16 @@ def shift_rows(x: FloatArray, k: int) -> FloatArray:
         return np.concatenate([x[k:], np.repeat(x[-1:], min(k, x.shape[0]), axis=0)])[: x.shape[0]]
     k = -k
     return np.concatenate([np.repeat(x[:1], min(k, x.shape[0]), axis=0), x[:-k]])[: x.shape[0]]
+
+
+def video_freeze_rows(
+    state: FloatArray, action: FloatArray | None, seconds: float, fps: float
+) -> tuple[int, int]:
+    """(first row, row count) of a camfreeze: where the arm moves most, mid-episode."""
+    n = state.shape[0]
+    m = max(2, min(n - 2, round(seconds * fps)))
+    src = action if action is not None and action.shape[0] == n else state
+    return _best_freeze_start(src, m), m
 
 
 def _best_freeze_start(action: FloatArray, m: int) -> int:
@@ -139,6 +154,8 @@ def apply_fault(
         src = out[action_key] if action_key and action_key in out else out[state_key]
         p = _best_freeze_start(src, m)
         out[state_key][p : p + m] = out[state_key][p]
+    elif fault.kind in VIDEO_FAULTS:
+        pass  # the pipeline edits the video file; data rows stay as they are
     else:
         raise DemoLintError(f"{fault.kind} is not an episode fault")
     return out

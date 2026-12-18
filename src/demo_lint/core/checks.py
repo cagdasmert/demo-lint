@@ -1,4 +1,4 @@
-"""Turn signals into verdicts and findings for checks L001-L006 and L013.
+"""Turn signals into verdicts and findings for checks L001-L006, L013 and L015.
 
 Pure: takes arrays and metadata values, returns EpisodeResult / Finding. The numeric kernels are
 passed in as a `Kernels` value so the Python reference and the Rust core run the same logic.
@@ -23,6 +23,7 @@ from demo_lint.types import (
     FloatArray,
     GrayU8,
     LagEstimate,
+    Severity,
     Thresholds,
     Verdict,
     VideoSignal,
@@ -225,6 +226,43 @@ def check_episode(
     else:
         verdicts["L005"] = verdicts["L006"] = Verdict.SKIP
 
+    # L015 frozen camera (plain numpy, the same for every backend)
+    if data.state is None or not any(v.span_energy is not None for v in videos):
+        verdicts["L015"] = Verdict.SKIP
+    else:
+        l015 = Verdict.PASS
+        for v in videos:
+            if v.span_energy is None:
+                continue
+            for vf in stillness.find_video_freezes(
+                v.span_energy,
+                v.span,
+                data.state,
+                state_scale,
+                eps=stillness.freeze_eps(th.camera_freeze_eps, v.source_pixels),
+                travel_eps=th.camera_freeze_travel,
+                action=data.action,
+                action_scale=action_scale,
+            ):
+                l015 = Verdict.FLAG
+                findings.append(
+                    _finding(
+                        "L015",
+                        f"{v.camera}: picture frozen for {vf.n_frames / fps:.2f} s from "
+                        f"t={vf.start_frame / fps:.2f} s while the arm moved "
+                        f"{vf.travel:.0%} of joint range",
+                        episode=ep,
+                        camera=v.camera,
+                        details={
+                            "start_s": round(vf.start_frame / fps, 3),
+                            "duration_s": round(vf.n_frames / fps, 3),
+                            "frozen_frames": vf.n_frames,
+                            "travel": round(vf.travel, 4),
+                        },
+                    )
+                )
+        verdicts["L015"] = l015
+
     return EpisodeResult(
         episode_index=ep,
         length=length,
@@ -324,6 +362,41 @@ def finalize_desync(
         verdicts["L004"] = worst(per_cam)
         out.append(dataclasses.replace(r, verdicts=verdicts, findings=tuple(new_findings)))
     return out, dataset_findings
+
+
+def camera_freeze_span(fps: float, thresholds: Thresholds) -> int:
+    """Frames between the compared pictures: a frozen run must last longer than min_s."""
+    return max(1, math.floor(thresholds.camera_freeze_min_s * fps))
+
+
+def camera_repeat_findings(
+    results: Sequence[EpisodeResult], *, fps: float, thresholds: Thresholds
+) -> list[Finding]:
+    """Dataset-level info: cameras that repeat many single frames, i.e. deliver fewer distinct
+    frames than the declared fps (e.g. a 25 fps sensor recorded at 30 fps repeats 1 in 6).
+    Not a verdict: one repeated frame at a time does no harm L015 would catch."""
+    out: list[Finding] = []
+    cams = sorted({c for r in results for c in r.video_energy})
+    for cam in cams:
+        e = [r.video_energy[cam] for r in results if r.video_energy.get(cam) is not None]
+        energy = np.concatenate(e) if e else np.zeros(0)
+        rate = stillness.repeated_frame_rate(energy)
+        if energy.size and rate >= thresholds.camera_repeat_info_rate:
+            out.append(
+                Finding(
+                    check="L015",
+                    severity=Severity.INFO,
+                    message=f"{cam}: {rate:.1%} of frames repeat the previous one, so the camera "
+                    f"delivers about {fps * (1 - rate):.1f} distinct frames/s of the declared "
+                    f"{fps:g}",
+                    camera=cam,
+                    details={
+                        "repeated_frame_rate": round(rate, 4),
+                        "effective_fps": round(fps * (1 - rate), 2),
+                    },
+                )
+            )
+    return out
 
 
 def check_stats(
