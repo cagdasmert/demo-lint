@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--episodes", type=str, default=None, help="comma-separated subset, e.g. 0,3,7")
     c.add_argument("--no-thumbnails", action="store_true")
     c.add_argument("--quiet", action="store_true", help="summary only, no per-episode table")
+    c.add_argument("--urdf", type=Path, default=None, help="robot URDF: check joint limits (L019)")
+    c.add_argument(
+        "--joint-units",
+        choices=["auto", "deg", "rad", "range"],
+        default=None,
+        help="units of state/action joint positions for L019 (default: auto-detect)",
+    )
     c.set_defaults(func=cmd_check)
 
     r = sub.add_parser(
@@ -221,6 +228,8 @@ def _settings(args: argparse.Namespace) -> Settings:
         workers=args.workers,
         backend=args.backend,
         thumbnails=False if getattr(args, "no_thumbnails", False) else None,
+        urdf=getattr(args, "urdf", None),
+        joint_units=getattr(args, "joint_units", None),
     )
 
 

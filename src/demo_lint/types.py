@@ -62,6 +62,7 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L016", Severity.ERROR, "Duplicate episode", "episode", True),
         CheckSpec("L017", Severity.ERROR, "NaN / Inf values", "episode", True),
         CheckSpec("L018", Severity.WARN, "Action jump", "episode", True),
+        CheckSpec("L019", Severity.WARN, "Outside URDF joint limits", "episode", True),
         CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
     )
 }
@@ -130,6 +131,12 @@ class Thresholds:
     jump_ratio: float = 6.0
     jump_min: float = 0.1
     jump_min_steps: int = 300
+    # L019: a frame beyond a URDF joint limit by more than joint_limit_tol_deg (revolute) or
+    # joint_limit_tol_m (prismatic); a joint over its limit in at least joint_limit_systematic
+    # of the episodes points at calibration or URDF zero/units rather than at the episodes
+    joint_limit_tol_deg: float = 1.0
+    joint_limit_tol_m: float = 0.002
+    joint_limit_systematic: float = 0.25
     camera_repeat_info_rate: float = 0.05  # report a camera repeating this share of frames (info)
     # L013: relative difference between stats.json and recomputed stats
     stats_rel_tol: float = 0.01
@@ -226,6 +233,21 @@ class LagEstimate:
     lags: FloatArray  # (L,) integer lags searched, in frames
     curve: FloatArray  # (L,) NCC at each lag
     ambiguous: bool = False  # a distinct peak closer to zero lag is within desync_ambiguity
+
+
+@dataclass(frozen=True, slots=True)
+class JointLimitSpec:
+    """URDF joint limits converted to one dataset's units (L019), per feature (state, action).
+
+    lower/upper/tol: (D,) in data units, NaN for columns without a matched URDF joint.
+    """
+
+    units: str  # "deg" or "rad"
+    lower: dict[str, FloatArray]
+    upper: dict[str, FloatArray]
+    tol: dict[str, FloatArray]
+    names: dict[str, tuple[str, ...]]  # feature -> column names
+    urdf_joints: dict[str, tuple[str | None, ...]]  # feature -> matched URDF joint per column
 
 
 @dataclass(frozen=True, slots=True)

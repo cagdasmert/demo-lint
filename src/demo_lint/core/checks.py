@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from demo_lint.core import desync, duplicates, finite, jumps, stillness, timestamps
+from demo_lint.core import desync, duplicates, finite, jumps, limits, stillness, timestamps
 from demo_lint.core.stats import StatsComparison, compare_stats
 from demo_lint.types import (
     CHECKS,
@@ -23,6 +23,7 @@ from demo_lint.types import (
     Finding,
     FloatArray,
     GrayU8,
+    JointLimitSpec,
     LagEstimate,
     Severity,
     Thresholds,
@@ -82,6 +83,7 @@ def check_episode(
     action_scale: FloatArray | None,
     thresholds: Thresholds,
     kernels: Kernels | None = None,
+    joint_limits: JointLimitSpec | None = None,
 ) -> EpisodeResult:
     """Per-episode checks. L004 is estimated here (lags) and judged later by `finalize_desync`."""
     kernels = kernels or python_kernels()
@@ -89,6 +91,22 @@ def check_episode(
     th = thresholds
     findings: list[Finding] = []
     verdicts: dict[str, Verdict] = {}
+
+    # L019 joint limits, on the data as stored (non-finite cells are L017's)
+    if joint_limits is None:
+        verdicts["L019"] = Verdict.SKIP
+    else:
+        over = False
+        for feat in joint_limits.lower:
+            if feat not in data.numeric:
+                continue
+            x = data.numeric[feat].reshape(data.numeric[feat].shape[0], -1)
+            for viol in limits.find_violations(
+                x, joint_limits.lower[feat], joint_limits.upper[feat], joint_limits.tol[feat]
+            ):
+                over = True
+                findings.append(_limit_finding(viol, feat, joint_limits, ep, fps))
+        verdicts["L019"] = Verdict.FLAG if over else Verdict.PASS
 
     # L017 NaN / Inf; the other checks then see the bad cells interpolated
     nonfinite = finite.find_nonfinite(data.numeric)
@@ -608,3 +626,80 @@ def _jump_finding(
             "duration_s": round((j.rows - 1) / fps, 3),
         },
     )
+
+
+def _limit_finding(
+    v: limits.Violation, feat: str, spec: JointLimitSpec, episode: int, fps: float
+) -> Finding:
+    name = spec.names[feat][v.joint] if v.joint < len(spec.names[feat]) else f"joint {v.joint}"
+    bound = (spec.lower if v.side == "lower" else spec.upper)[feat][v.joint]
+    unit = "°" if spec.units == "deg" else ""
+    return _finding(
+        "L019",
+        f"{feat} {name}: {v.rows} frame(s) {'below' if v.side == 'lower' else 'above'} the "
+        f"URDF limit {bound:.1f}{unit}, by up to {v.excess:.1f}{unit}, first at "
+        f"t={v.first_row / fps:.2f} s",
+        episode=episode,
+        details={
+            "feature": feat,
+            "joint": v.joint,
+            "joint_name": name,
+            "urdf_joint": spec.urdf_joints[feat][v.joint],
+            "side": v.side,
+            "limit": round(float(bound), 4),
+            "excess": round(v.excess, 4),
+            "frames": v.rows,
+            "start_s": round(v.first_row / fps, 3),
+            "duration_s": round(1 / fps, 3),
+        },
+    )
+
+
+def joint_limit_findings(
+    results: Sequence[EpisodeResult], spec: JointLimitSpec | None, thresholds: Thresholds
+) -> list[Finding]:
+    """Dataset-level L019: per joint and side, how many episodes go over and by how much.
+
+    A joint over its limit in at least `joint_limit_systematic` of the episodes is more likely
+    a calibration offset or a URDF/units mismatch than bad episodes, and is said so.
+    """
+    if spec is None:
+        return []
+    judged = [r for r in results if r.verdicts.get("L019") in (Verdict.PASS, Verdict.FLAG)]
+    groups: dict[tuple[str, str, str], list[float]] = {}
+    for r in results:
+        for f in r.findings:
+            if f.check != "L019" or f.episode is None:
+                continue
+            d = f.details
+            key = (str(d["feature"]), str(d["joint_name"]), str(d["side"]))
+            groups.setdefault(key, []).append(float(d["excess"]))  # type: ignore[arg-type]
+    out = []
+    unit = "°" if spec.units == "deg" else ""
+    for (feat, name, side), excess in sorted(groups.items()):
+        share = len(excess) / max(1, len(judged))
+        systematic = share >= thresholds.joint_limit_systematic
+        note = (
+            "; that many points at the calibration zero, the units or the URDF not matching "
+            "the robot rather than at the episodes"
+            if systematic
+            else ""
+        )
+        out.append(
+            _finding(
+                "L019",
+                f"{feat} {name}: {side} limit exceeded in {len(excess)} of {len(judged)} "
+                f"episodes, median excess {float(np.median(excess)):.1f}{unit}, worst "
+                f"{max(excess):.1f}{unit}{note}",
+                details={
+                    "feature": feat,
+                    "joint_name": name,
+                    "side": side,
+                    "episodes": len(excess),
+                    "median_excess": round(float(np.median(excess)), 4),
+                    "worst_excess": round(max(excess), 4),
+                    "systematic": systematic,
+                },
+            )
+        )
+    return out

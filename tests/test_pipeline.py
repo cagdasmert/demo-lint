@@ -20,7 +20,11 @@ SETTINGS = Settings.load(workers=4, backend="python", thumbnails=False)
 def test_clean_dataset_passes_everything(small_dataset: Path) -> None:
     r = lint(small_dataset, SETTINGS)
     assert not r.findings
-    assert all(v in (Verdict.PASS,) for e in r.episodes for v in e.verdicts.values())
+    assert all(
+        v == (Verdict.SKIP if c == "L019" else Verdict.PASS)  # L019 needs a URDF
+        for e in r.episodes
+        for c, v in e.verdicts.items()
+    )
     assert r.dataset_verdicts["L013"] == Verdict.PASS
 
 
@@ -80,6 +84,7 @@ def test_report_json_schema(small_dataset: Path) -> None:
         "L016",
         "L017",
         "L018",
+        "L019",
     }
     json.dumps(d)
 

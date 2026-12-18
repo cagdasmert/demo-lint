@@ -19,6 +19,9 @@ class Settings:
     backend: str = "auto"  # "python", "rust" or "auto" (rust when demo_lint_core is importable)
     thumbnails: bool = True
     hub_cache: Path | None = None  # where Hub datasets are downloaded; None: HF default cache
+    urdf: Path | None = None  # robot URDF for L019 joint limits; None: L019 is skipped
+    joint_units: str = "auto"  # dataset joint units for L019: auto, deg, rad or range
+    joint_map: dict[str, str] = field(default_factory=dict)  # dataset column -> URDF joint
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides: object) -> Settings:
@@ -28,8 +31,16 @@ class Settings:
             data = tomllib.loads(path.read_text())
         thr_table = data.get("thresholds", {})
         run_table = data.get("run", {})
-        if not isinstance(thr_table, dict) or not isinstance(run_table, dict):
-            raise DemoLintError(f"{path}: [thresholds] and [run] must be tables")
+        urdf_table = data.get("urdf", {})
+        if not (
+            isinstance(thr_table, dict)
+            and isinstance(run_table, dict)
+            and isinstance(urdf_table, dict)
+        ):
+            raise DemoLintError(f"{path}: [thresholds], [run] and [urdf] must be tables")
+        joint_map = urdf_table.get("joints", {})
+        if not isinstance(joint_map, dict):
+            raise DemoLintError(f"{path}: [urdf] joints must be a table of column = joint")
         known = {f.name for f in dataclasses.fields(Thresholds)}
         unknown = set(thr_table) - known
         if unknown:
@@ -42,11 +53,26 @@ class Settings:
             "backend": str(run_table.get("backend", "auto")),
             "thumbnails": bool(run_table.get("thumbnails", True)),
             "hub_cache": Path(env_cache) if env_cache else None,
+            "urdf": _relative(path, urdf_table.get("path")),
+            "joint_units": str(urdf_table.get("units", "auto")),
+            "joint_map": {str(k): str(v) for k, v in joint_map.items()},
         }
         values.update({k: v for k, v in overrides.items() if v is not None})
         if values["backend"] not in {"python", "rust", "auto"}:
             raise DemoLintError(f"backend must be python, rust or auto, got {values['backend']!r}")
+        if values["joint_units"] not in {"auto", "deg", "rad", "range"}:
+            raise DemoLintError(
+                f"joint units must be auto, deg, rad or range, got {values['joint_units']!r}"
+            )
         return cls(**values)  # type: ignore[arg-type]
 
     def resolved_workers(self) -> int:
         return self.workers if self.workers > 0 else max(1, os.cpu_count() or 1)
+
+
+def _relative(config: Path | None, value: object) -> Path | None:
+    """A path from the config file, relative to the file's folder."""
+    if value is None:
+        return None
+    p = Path(str(value)).expanduser()
+    return p if p.is_absolute() or config is None else config.parent / p

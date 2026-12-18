@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import shutil
 import time
 from collections import deque
@@ -19,7 +20,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
-from demo_lint.core import checks, finite, jumps, stillness, synthetic
+from demo_lint.core import checks, finite, jumps, limits, stillness, synthetic
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
@@ -43,6 +44,7 @@ from demo_lint.io.dataset import (
     load_meta,
     numeric_features,
 )
+from demo_lint.io.urdf import read_urdf_limits
 from demo_lint.io.video import decode_gray_segment
 from demo_lint.types import (
     CHECKS,
@@ -51,8 +53,11 @@ from demo_lint.types import (
     EpisodeData,
     EpisodeMeta,
     EpisodeResult,
+    Finding,
     FloatArray,
+    JointLimitSpec,
     Report,
+    Severity,
     Thresholds,
     Verdict,
     VideoSignal,
@@ -89,6 +94,96 @@ def recompute_stats(
             if f in d.numeric:
                 running[f].update(d.numeric[f])
     return {f: r.finalize() for f, r in running.items() if r.count}
+
+
+def joint_limit_spec(
+    meta: DatasetMeta, settings: Settings
+) -> tuple[JointLimitSpec | None, list[Finding]]:
+    """L019 limits in the dataset's units, or None with an info finding saying why not."""
+    if settings.urdf is None:
+        return None, []
+    th = settings.thresholds
+    joints = {j.name: j for j in read_urdf_limits(settings.urdf)}
+    feats = [k for k in (meta.state_key, meta.action_key) if k is not None]
+    notes: list[Finding] = []
+
+    def info(message: str, **details: Any) -> Finding:
+        return Finding("L019", Severity.INFO, message, details=details)
+
+    names = {
+        f: meta.features[f].names or tuple(f"{f}[{i}]" for i in range(meta.features[f].shape[0]))
+        for f in feats
+    }
+    matched = {f: limits.match_joints(names[f], list(joints), settings.joint_map) for f in feats}
+    if not any(u for f in feats for u in matched[f]):
+        return None, [
+            info(
+                f"no state/action column matches a joint of {settings.urdf.name} "
+                f"({', '.join(joints)}); map them in the config's [urdf] joints table",
+                urdf=str(settings.urdf),
+            )
+        ]
+    units = settings.joint_units
+    if units == "auto":
+        cols = [
+            np.concatenate(
+                [
+                    d.numeric[f].reshape(d.numeric[f].shape[0], -1)
+                    for d in iter_episode_data(meta)
+                    if f in d.numeric
+                ]
+            )
+            for f in feats
+        ]
+        grip = [["gripper" in n.lower() for n in names[f]] for f in feats]
+        guesses = {limits.guess_units(c, g) for c, g in zip(cols, grip, strict=True)}
+        units = "range" if "range" in guesses else ("deg" if "deg" in guesses else "rad")
+    if units == "range":
+        return None, [
+            info(
+                "joint positions look like LeRobot's calibrated -100..100 range (values reach "
+                "exactly +/-100), not angles: they cannot be compared with URDF limits. If they "
+                "are degrees, pass --joint-units deg",
+                units="range",
+            )
+        ]
+    unmatched = sorted(
+        {n for f in feats for n, u in zip(names[f], matched[f], strict=True) if u is None}
+    )
+    if unmatched:
+        notes.append(
+            info(f"no URDF joint for {', '.join(unmatched)}: not checked", columns=unmatched)
+        )
+    spec_lower: dict[str, FloatArray] = {}
+    spec_upper: dict[str, FloatArray] = {}
+    spec_tol: dict[str, FloatArray] = {}
+    for f in feats:
+        lo, hi, tol = (np.full(len(names[f]), np.nan) for _ in range(3))
+        for i, u in enumerate(matched[f]):
+            if u is None:
+                continue
+            j = joints[u]
+            lo[i] = limits.to_data_units(j.lower, j.kind, units)
+            hi[i] = limits.to_data_units(j.upper, j.kind, units)
+            tol[i] = (
+                th.joint_limit_tol_m
+                if j.kind == "prismatic"
+                else (
+                    th.joint_limit_tol_deg
+                    if units == "deg"
+                    else math.radians(th.joint_limit_tol_deg)
+                )
+            )
+        spec_lower[f], spec_upper[f], spec_tol[f] = lo, hi, tol
+    spec = JointLimitSpec(
+        units=units,
+        lower=spec_lower,
+        upper=spec_upper,
+        tol=spec_tol,
+        names={f: tuple(names[f]) for f in feats},
+        urdf_joints={f: tuple(matched[f]) for f in feats},
+    )
+    return spec, notes
 
 
 def motion_scales(meta: DatasetMeta, *, tail: float, stretch: float) -> dict[str, FloatArray]:
@@ -150,6 +245,7 @@ def lint(
     recomputed = recompute_stats(meta)
     state_dims = meta.features[meta.state_key].shape[0] if meta.state_key else 0
     action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
+    joint_limits, limit_notes = joint_limit_spec(meta, settings)
     scales = motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)
     state_scale = scales.get(meta.state_key or "", np.ones(state_dims))
     action_scale = scales.get(meta.action_key or "", np.ones(action_dims))
@@ -169,6 +265,7 @@ def lint(
             action_scale=action_scale if action_dims else None,
             thresholds=th,
             kernels=kernels,
+            joint_limits=joint_limits,
         )
 
     workers = settings.resolved_workers()
@@ -200,6 +297,8 @@ def lint(
     action_names = meta.features[meta.action_key].names if meta.action_key else None
     results = checks.finalize_jumps(results, fps=meta.fps, thresholds=th, joint_names=action_names)
     dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
+    dataset_findings += limit_notes
+    dataset_findings += checks.joint_limit_findings(results, joint_limits, th)
     l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
     dataset_findings += stat_findings
     dataset_verdicts = {
