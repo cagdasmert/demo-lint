@@ -93,3 +93,54 @@ def _policies(value: object) -> str:
     if isinstance(value, list):
         return ",".join(str(v) for v in value)
     return str(value)
+
+
+@dataclass(frozen=True, slots=True)
+class McapTopics:
+    """Which topics of a ROS 2 bag become a LeRobot dataset (`demo-lint import-mcap`).
+
+    TOML:
+        [mcap]
+        state = "/follower/joint_states"     # JointState or Float64MultiArray; the row clock
+        action = "/leader/joint_states"      # optional
+        task = "pick the cube"
+        time = "header"                      # header stamps, or "log" (recorder time)
+        fps = 30                             # optional; default: the state stream's rate
+        robot_type = "so101_follower"        # optional; info.json robot_type
+        [mcap.cameras]                       # feature observation.images.<name> = topic
+        front = "/camera/front/image_raw/compressed"
+    """
+
+    state: str
+    action: str | None = None
+    cameras: dict[str, str] = field(default_factory=dict)
+    task: str = ""
+    time: str = "header"
+    fps: float | None = None
+    robot_type: str | None = None
+
+    @classmethod
+    def load(cls, path: Path) -> McapTopics:
+        data = tomllib.loads(path.read_text())
+        table = data.get("mcap")
+        if not isinstance(table, dict) or not isinstance(table.get("state"), str):
+            raise DemoLintError(f'{path}: needs an [mcap] table with state = "<topic>"')
+        cams = table.get("cameras", {})
+        if not isinstance(cams, dict) or not all(isinstance(v, str) for v in cams.values()):
+            raise DemoLintError(f"{path}: [mcap.cameras] must map names to topics")
+        unknown = set(table) - {"state", "action", "cameras", "task", "time", "fps", "robot_type"}
+        if unknown:
+            raise DemoLintError(f"{path}: unknown [mcap] keys {sorted(unknown)}")
+        time = str(table.get("time", "header"))
+        if time not in {"header", "log"}:
+            raise DemoLintError(f"{path}: time must be header or log, got {time!r}")
+        fps = table.get("fps")
+        return cls(
+            state=table["state"],
+            action=None if table.get("action") is None else str(table["action"]),
+            cameras={str(k): str(v) for k, v in cams.items()},
+            task=str(table.get("task", "")),
+            time=time,
+            fps=None if fps is None else float(fps),
+            robot_type=None if table.get("robot_type") is None else str(table["robot_type"]),
+        )

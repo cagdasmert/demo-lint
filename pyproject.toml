@@ -16,6 +16,11 @@ dependencies = [
 fix = ["lerobot[dataset]>=0.4"]
 # Rust signal kernels (rust/, built with maturin); the Python reference is used without it.
 rust = ["demo-lint-core"]
+# `demo-lint import-mcap`: read ROS 2 bags (.mcap) without a ROS install.
+ros2 = [
+    "mcap>=1.7.0",
+    "mcap-ros2-support>=0.7.0",
+]
 
 [tool.uv.sources]
 demo-lint-core = { path = "rust" }

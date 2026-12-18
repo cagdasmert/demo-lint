@@ -9,23 +9,25 @@ import math
 import shutil
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from demo_lint.config import Settings
+from demo_lint.config import McapTopics, Settings
 from demo_lint.core import (
     checks,
     finite,
     jumps,
     limits,
     policies,
+    resample,
     stillness,
     synthetic,
     tracking,
@@ -1094,31 +1096,45 @@ def score(
 # --------------------------------------------------------------------------------------------
 
 
-def make_synthetic_dataset(
+@dataclass(frozen=True, slots=True)
+class NewEpisode:
+    """One episode for `write_v3_dataset`: state/action rows, their times, the task string."""
+
+    state: FloatArray  # (T, D)
+    action: FloatArray | None  # (T, Da)
+    timestamps: FloatArray  # (T,) seconds from the episode start
+    task: str
+
+
+FrameSource = Callable[[int, str], Iterable[npt.NDArray[np.uint8]]]  # (episode, camera) -> RGB
+
+
+def write_v3_dataset(
     root: Path,
+    episodes: Sequence[NewEpisode],
     *,
-    n_episodes: int = 3,
-    seconds: float = 4.0,
-    fps: float = 30.0,
-    cameras: tuple[str, ...] = ("observation.images.front",),
-    width: int = 160,
-    height: int = 120,
-    seed: int = 0,
-    task: str = "pick the cube",
+    fps: float,
+    cameras: dict[str, tuple[int, int]],  # feature key -> (width, height)
+    frames: FrameSource,
+    state_names: Sequence[str],
+    action_names: Sequence[str] | None,
+    robot_type: str | None,
+    quantiles: bool = True,
 ) -> Path:
-    """Write a small, clean, LeRobotDataset-v3-shaped dataset (one data + one video file per
-    camera, all episodes concatenated) and return its root."""
-    n = int(round(seconds * fps))
-    eps = [
-        synthetic.episode(n + (i % 3) * 7, fps, seed=seed + i, width=width, height=height)
-        for i in range(n_episodes)
-    ]
-    names = list(synthetic.JOINT_NAMES)
+    """Write a LeRobot v3.0 dataset: one data file, one video file per camera (every episode
+    concatenated, one video frame per row), metadata and stats (with quantiles; image stats from
+    every 10th frame). `frames(e, cam)` must yield exactly one RGB frame per row of episode e."""
+    d = len(state_names)
     features: dict[str, Any] = {
-        "action": {"dtype": "float32", "shape": [6], "names": names},
-        "observation.state": {"dtype": "float32", "shape": [6], "names": names},
+        "observation.state": {"dtype": "float32", "shape": [d], "names": list(state_names)},
     }
-    for cam in cameras:
+    if action_names is not None:
+        features["action"] = {
+            "dtype": "float32",
+            "shape": [len(action_names)],
+            "names": list(action_names),
+        }
+    for cam, (width, height) in cameras.items():
         features[cam] = {
             "dtype": "video",
             "shape": [height, width, 3],
@@ -1143,23 +1159,25 @@ def make_synthetic_dataset(
     ):
         features[k] = {"dtype": dt, "shape": [1], "names": None}
     dtypes = {k: v["dtype"] for k, v in features.items()}
+    task_ids = {t: i for i, t in enumerate(dict.fromkeys(e.task for e in episodes))}
 
     pieces, rows, start, t_video = [], [], 0, 0.0
-    for i, e in enumerate(eps):
+    for i, e in enumerate(episodes):
         t = e.state.shape[0]
         cols = {
-            "action": e.action,
             "observation.state": e.state,
-            "timestamp": np.arange(t) / fps,
+            "timestamp": np.asarray(e.timestamps, dtype=np.float64),
             "frame_index": np.arange(t, dtype=np.float64),
             "episode_index": np.full(t, float(i)),
             "index": np.arange(start, start + t, dtype=np.float64),
-            "task_index": np.zeros(t),
+            "task_index": np.full(t, float(task_ids[e.task])),
         }
+        if e.action is not None:
+            cols["action"] = e.action
         pieces.append(v3_writer.frames_table(cols, dtypes))
         row: dict[str, Any] = {
             "episode_index": i,
-            "tasks": [task],
+            "tasks": [e.task],
             "length": t,
             "dataset_from_index": start,
             "dataset_to_index": start + t,
@@ -1175,15 +1193,30 @@ def make_synthetic_dataset(
     v3_writer.write_parquet(
         root / data_path.format(chunk_index=0, file_index=0), pa.concat_tables(pieces)
     )
-    for cam in cameras:
-        frames = (v3_writer.gray_to_rgb(f) for e in eps for f in e.frames)
+    image_stats: dict[str, dict[str, FloatArray]] = {}
+    for cam, (width, height) in cameras.items():
+        sampler = _ImageStats()
+
+        def all_frames(cam: str = cam, sampler: _ImageStats = sampler) -> Iterator[Any]:
+            for i, e in enumerate(episodes):
+                n = 0
+                for f in frames(i, cam):
+                    sampler.add(f)
+                    n += 1
+                    yield f
+                if n != e.state.shape[0]:
+                    raise DemoLintError(
+                        f"episode {i} {cam}: {n} frames for {e.state.shape[0]} rows"
+                    )
+
         v3_writer.encode_video(
             root / video_path.format(video_key=cam, chunk_index=0, file_index=0),
-            frames,
+            all_frames(),
             fps=fps,
             width=width,
             height=height,
         )
+        image_stats[cam] = sampler.finalize()
     meta_rows = []
     for row in rows:
         r = dict(row)
@@ -1192,18 +1225,18 @@ def make_synthetic_dataset(
         meta_rows.append(r)
     v3_writer.write_parquet(
         root / "meta/episodes/chunk-000/file-000.parquet",
-        v3_writer.episodes_meta_table(meta_rows, cameras),
+        v3_writer.episodes_meta_table(meta_rows, list(cameras)),
     )
-    v3_writer.write_tasks(root, {0: task})
+    v3_writer.write_tasks(root, {i: t for t, i in task_ids.items()})
     info = {
         "codebase_version": "v3.0",
-        "robot_type": "synthetic_so101",
-        "total_episodes": n_episodes,
+        "robot_type": robot_type,
+        "total_episodes": len(episodes),
         "total_frames": start,
-        "total_tasks": 1,
+        "total_tasks": len(task_ids),
         "chunks_size": 1000,
         "fps": int(fps),
-        "splits": {"train": f"0:{n_episodes}"},
+        "splits": {"train": f"0:{len(episodes)}"},
         "data_path": data_path,
         "video_path": video_path,
         "features": features,
@@ -1211,18 +1244,163 @@ def make_synthetic_dataset(
         "video_files_size_in_mb": 500,
     }
     v3_writer.write_json(root / "meta" / "info.json", info)
-    meta = load_meta(root)
-    stats = recompute_stats(meta, include_bookkeeping=True)
-    for cam in cameras:  # LeRobot keeps per-channel image stats; approximate them
-        stats[cam] = {
-            "min": np.zeros((3, 1, 1)),
-            "max": np.ones((3, 1, 1)),
-            "mean": np.full((3, 1, 1), 0.4),
-            "std": np.full((3, 1, 1), 0.2),
-            "count": np.array([float(start)]),
-        }
+    stats = recompute_stats(load_meta(root), include_bookkeeping=True, quantiles=quantiles)
+    stats.update(image_stats)
     v3_writer.write_stats(root, stats)
     return root
+
+
+IMPORT_MANIFEST = "demo_lint_import.json"
+
+
+def import_mcap(bags: Sequence[Path], out: Path, topics: McapTopics) -> dict[str, Any]:
+    """Write ROS 2 bags (.mcap, one per episode, in the given order) as a LeRobot v3.0 dataset.
+
+    Rows are the state messages, with their own times (relative to the episode's first), so gaps
+    and steps backwards stay visible to L001/L002. Action and every camera hold their latest
+    message at or before each row (core/resample.py); a camera that drops frames therefore
+    repeats a picture (L015). Returns the manifest, also written to out/demo_lint_import.json.
+    """
+    from demo_lint.io import mcap_reader
+
+    if not bags:
+        raise DemoLintError("no .mcap files given")
+    if out.exists() and any(out.iterdir()):
+        raise DemoLintError(f"{out} exists and is not empty")
+    episodes: list[NewEpisode] = []
+    picks: dict[tuple[int, str], npt.NDArray[np.int64]] = {}
+    sizes: dict[str, tuple[int, int]] = {}
+    report: list[dict[str, Any]] = []
+    state_names: tuple[str, ...] | None = None
+    action_names: tuple[str, ...] | None = None
+    fps = topics.fps
+    for i, bag in enumerate(bags):
+        st = mcap_reader.read_joint_stream(bag, topics.state, time=topics.time)
+        if state_names is None:
+            state_names = st.names
+        elif st.names != state_names:
+            raise DemoLintError(f"{bag}: state joints {st.names} differ from {state_names}")
+        rate = resample.nominal_fps(st.t_ns)
+        fps = fps or rate
+        entry: dict[str, Any] = {
+            "episode": i,
+            "bag": str(bag),
+            "rows": int(st.t_ns.size),
+            "duration_s": round(float(st.t_ns.max() - st.t_ns.min()) / 1e9, 3),
+            "state_rate_hz": rate,
+            "time": "header" if st.header_time else "log",
+        }
+        action = None
+        if topics.action:
+            ac = mcap_reader.read_joint_stream(bag, topics.action, time=topics.time)
+            values, names = ac.values, ac.names
+            if set(state_names) <= set(names) and names != state_names:
+                order = [names.index(n) for n in state_names]
+                values, names = values[:, order], state_names
+            if action_names is None:
+                action_names = names
+            elif names != action_names:
+                raise DemoLintError(f"{bag}: action joints {names} differ from {action_names}")
+            h = resample.hold(ac.t_ns, st.t_ns)
+            action = values[h.picks]
+            entry["action"] = _hold_report(h, ac.t_ns, ac.header_time)
+        for name, topic in topics.cameras.items():
+            key = f"observation.images.{name}"
+            im = mcap_reader.read_image_stream(bag, topic, time=topics.time)
+            if sizes.setdefault(key, (im.width, im.height)) != (im.width, im.height):
+                raise DemoLintError(f"{bag} {topic}: {im.width}x{im.height}, not {sizes[key]}")
+            h = resample.hold(im.t_ns, st.t_ns)
+            picks[(i, key)] = h.picks
+            entry[key] = _hold_report(h, im.t_ns, im.header_time)
+        t = (st.t_ns - st.t_ns[0]).astype(np.float64) / 1e9
+        episodes.append(NewEpisode(st.values, action, t, topics.task))
+        report.append(entry)
+    if state_names is None or fps is None:  # unreachable: bags is not empty
+        raise DemoLintError("no state stream read")
+    cams = {f"observation.images.{n}": t for n, t in topics.cameras.items()}
+    write_v3_dataset(
+        out,
+        episodes,
+        fps=fps,
+        cameras=sizes,
+        frames=lambda e, key: mcap_reader.iter_frames(bags[e], cams[key], picks[(e, key)].tolist()),
+        state_names=state_names,
+        action_names=action_names if topics.action else None,
+        robot_type=topics.robot_type,
+    )
+    manifest = {
+        "schema_version": 1,
+        "fps": fps,
+        "topics": dataclasses.asdict(topics),
+        "episodes": report,
+    }
+    v3_writer.write_json(out / IMPORT_MANIFEST, manifest)
+    return manifest
+
+
+def _hold_report(h: resample.Hold, t_ns: npt.NDArray[np.int64], header: bool) -> dict[str, Any]:
+    return {
+        "messages": int(t_ns.size),
+        "rate_hz": resample.nominal_fps(t_ns) if t_ns.size > 1 else None,
+        "rows_before_first": h.before_first,
+        "max_age_ms": round(h.max_age_ns / 1e6, 1),
+        "time": "header" if header else "log",
+    }
+
+
+class _ImageStats:
+    """Per-channel min/max/mean/std of every 10th frame, in [0, 1] as LeRobot stores them."""
+
+    def __init__(self) -> None:
+        self.seen = 0
+        self.running = RunningStats()
+
+    def add(self, frame: npt.NDArray[np.uint8]) -> None:
+        if self.seen % 10 == 0:
+            px = np.asarray(frame[::4, ::4], dtype=np.float64).reshape(-1, 3) / 255.0
+            self.running.update(px)
+        self.seen += 1
+
+    def finalize(self) -> dict[str, FloatArray]:
+        st = self.running.finalize()
+        out: dict[str, FloatArray] = {
+            k: np.asarray(v).reshape(3, 1, 1) for k, v in st.items() if k != "count"
+        }
+        out["count"] = np.array([float(self.seen)])
+        return out
+
+
+def make_synthetic_dataset(
+    root: Path,
+    *,
+    n_episodes: int = 3,
+    seconds: float = 4.0,
+    fps: float = 30.0,
+    cameras: tuple[str, ...] = ("observation.images.front",),
+    width: int = 160,
+    height: int = 120,
+    seed: int = 0,
+    task: str = "pick the cube",
+) -> Path:
+    """Write a small, clean, LeRobotDataset-v3-shaped dataset (one data + one video file per
+    camera, all episodes concatenated) and return its root."""
+    n = int(round(seconds * fps))
+    eps = [
+        synthetic.episode(n + (i % 3) * 7, fps, seed=seed + i, width=width, height=height)
+        for i in range(n_episodes)
+    ]
+    names = list(synthetic.JOINT_NAMES)
+    return write_v3_dataset(
+        root,
+        [NewEpisode(e.state, e.action, np.arange(e.state.shape[0]) / fps, task) for e in eps],
+        fps=fps,
+        cameras={cam: (width, height) for cam in cameras},
+        frames=lambda i, _cam: (v3_writer.gray_to_rgb(f) for f in eps[i].frames),
+        state_names=names,
+        action_names=names,
+        robot_type="synthetic_so101",
+        quantiles=False,  # like most Hub datasets: Pi0.5 is blocked on it (L020)
+    )
 
 
 # --------------------------------------------------------------------------------------------

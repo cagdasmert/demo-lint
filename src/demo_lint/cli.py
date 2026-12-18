@@ -112,6 +112,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     c.set_defaults(func=cmd_check)
 
+    m = sub.add_parser(
+        "import-mcap",
+        help="write ROS 2 bags (.mcap, one per episode) as a LeRobot v3.0 dataset",
+    )
+    m.add_argument("bags", nargs="+", type=Path, help=".mcap files, or folders searched for them")
+    m.add_argument("--topics", type=Path, help="TOML with an [mcap] topic map (see docs)")
+    m.add_argument("--out", type=Path, help="new dataset folder")
+    m.add_argument("--list", action="store_true", help="print each bag's topics and types")
+    m.set_defaults(func=cmd_import_mcap)
+
     r = sub.add_parser(
         "review", help="local page to watch flagged episodes and mark them keep or drop"
     )
@@ -274,6 +284,43 @@ def cmd_check(args: argparse.Namespace) -> int:
         write_html_report(report, html_path)
         print(f"wrote {html_path}")
     return exit_code(report, args.fail_on)
+
+
+def cmd_import_mcap(args: argparse.Namespace) -> int:
+    from demo_lint.config import McapTopics
+    from demo_lint.io.mcap_reader import topic_types
+    from demo_lint.pipeline import import_mcap
+
+    bags: list[Path] = []
+    for b in args.bags:
+        bags += sorted(b.rglob("*.mcap")) if b.is_dir() else [b]
+    if not bags:
+        raise DemoLintError("no .mcap files found")
+    if args.list or args.topics is None:
+        for b in bags[:3] if not args.list else bags:
+            print(b)
+            for topic, kind in sorted(topic_types(b).items()):
+                print(f"  {topic:48s} {kind}")
+        if args.topics is None and not args.list:
+            print("\npass --topics topics.toml with an [mcap] table (docs/checks.md, MCAP input)")
+            return EXIT_USAGE
+        return EXIT_OK
+    if args.out is None:
+        raise DemoLintError("--out is required")
+    manifest = import_mcap(bags, args.out, McapTopics.load(args.topics))
+    for e in manifest["episodes"]:
+        late = [
+            f"{k.split('.')[-1]} {v['rows_before_first']} rows before its first message"
+            for k, v in e.items()
+            if isinstance(v, dict) and v["rows_before_first"]
+        ]
+        print(
+            f"  ep {e['episode']:3d}  {e['rows']:5d} rows  {e['duration_s']:6.1f} s  "
+            f"{e['state_rate_hz']:g} Hz  {e['time']} time"
+            + (f"  ({'; '.join(late)})" if late else "")
+        )
+    print(f"wrote {args.out} at {manifest['fps']:g} fps; check it: demo-lint check {args.out}")
+    return EXIT_OK
 
 
 def cmd_inject(args: argparse.Namespace) -> int:

@@ -1,6 +1,6 @@
 # demo-lint
 
-**What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset (v3.0, or v2.0/v2.1) that will hurt
+**What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset (v3.0, v2.0/v2.1, or ROS 2 bags via `import-mcap`) that will hurt
 training (desynced cameras, frozen followers, dropped frames, idle time, stale stats), says why,
 and writes a cleaned copy.
 **Run:** `uv run demo-lint check lerobot/svla_so101_pickplace --out out/report`
@@ -41,6 +41,9 @@ Formats:
 - `fix`, `trim`, `realign` and `inject` write v3.0 and need a v3.0 source. On a v2 source they
   stop with the conversion command. LeRobot's converter takes v2.1, works in place and pushes
   to the Hub by default, so run it on a copy with `--push-to-hub=false`.
+- `import-mcap BAGS --topics topics.toml --out DIR` writes ROS 2 bags (`.mcap`, one per
+  episode) as a v3.0 dataset. Install it with `uv sync --extra ros2`. The topic map and the
+  timing rules are in [docs/checks.md](docs/checks.md#ros-2-bags-mcap).
 
 Outputs:
 - **Terminal:** a per-episode table with one mark per check, plus a summary.
@@ -78,12 +81,14 @@ src/demo_lint/
   types.py        dataclasses, check catalogue, thresholds
   core/           pure logic: timestamps, stats, desync (L004), stillness (L005/L006),
                   realign (edge edits behind `realign` and `trim`),
-                  faults (injector transforms), checks (verdicts/findings), synthetic,
+                  faults (injector transforms), resample (MCAP streams → rows),
+                  checks (verdicts/findings), synthetic,
                   rust_kernels (adapter for the optional Rust extension)
-  io/             dataset (v3 and v2 reader), video (PyAV decode → 64×48 gray), v3_writer, hub,
+  io/             dataset (v3 and v2 reader), mcap_reader (ROS 2 bags),
+                  video (PyAV decode → 64×48 gray), v3_writer, hub,
                   json_report, html_report, lerobot_edit (fix via LeRobot's dataset tools),
                   decisions + review_server + review_page.html (`demo-lint review`)
-  pipeline.py     lint, inject, realign, trim, score, fix, make_synthetic_dataset
+  pipeline.py     lint, inject, realign, trim, score, fix, import_mcap, write_v3_dataset
   cli.py          argparse entry point
 rust/             demo_lint_core: the same signal kernels in Rust (PyO3 + numpy + rayon)
 bench/            AT-1 (injected corruption) and AT-3 (throughput) scripts; results/
