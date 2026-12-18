@@ -8,3 +8,6 @@ data/
 out/
 target/
 *.so
+
+# Claude Code local settings
+.claude/
