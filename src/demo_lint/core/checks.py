@@ -20,6 +20,7 @@ from demo_lint.core import (
     finite,
     jumps,
     limits,
+    policies,
     stillness,
     timestamps,
     tracking,
@@ -27,6 +28,7 @@ from demo_lint.core import (
 from demo_lint.core.stats import StatsComparison, compare_stats
 from demo_lint.types import (
     CHECKS,
+    DatasetMeta,
     EpisodeData,
     EpisodeResult,
     Finding,
@@ -842,3 +844,52 @@ def _arm_name(i: int, joint_names: Sequence[str] | None, n_arm: int) -> str:
         if len(joint_names) == n_arm:
             return joint_names[i]
     return f"joint {i}"
+
+
+def policy_findings(meta: DatasetMeta, requested: Sequence[str]) -> tuple[Verdict, list[Finding]]:
+    """L020: every known policy is assessed; the requested ones are judged.
+
+    Without a request the verdict is `skip` and one info finding lists which policies train on
+    the dataset as it is. Requested policies get an error per blocking issue (verdict `flag`)
+    and a warning per degrading one.
+    """
+    found = {name: policies.assess(spec, meta) for name, spec in policies.POLICIES.items()}
+    ok = [policies.POLICIES[n].title for n, iss in found.items() if not _blocks(iss)]
+    blocked = [
+        f"{policies.POLICIES[n].title} ({_blocks(iss)[0].message})"
+        for n, iss in found.items()
+        if _blocks(iss)
+    ]
+    out = [
+        Finding(
+            "L020",
+            Severity.INFO,
+            f"trains as it is with: {', '.join(ok) or 'none'}"
+            + (f"; blocked: {'; '.join(blocked)}" if blocked else ""),
+            details={
+                "compatible": ",".join(n for n, i in found.items() if not _blocks(i)),
+                "blocked": ",".join(n for n, i in found.items() if _blocks(i)),
+            },
+        )
+    ]
+    if not requested:
+        return Verdict.SKIP, out
+    flag = False
+    for name in requested:
+        spec = policies.POLICIES[name]
+        for issue in found[name]:
+            block = issue.level == "block"
+            flag |= block
+            out.append(
+                Finding(
+                    "L020",
+                    Severity.ERROR if block else Severity.WARN,
+                    f"{spec.title}: {issue.message}",
+                    details={"policy": name, "level": issue.level},
+                )
+            )
+    return (Verdict.FLAG if flag else Verdict.PASS), out
+
+
+def _blocks(issues: Sequence[policies.PolicyIssue]) -> list[policies.PolicyIssue]:
+    return [i for i in issues if i.level == "block"]

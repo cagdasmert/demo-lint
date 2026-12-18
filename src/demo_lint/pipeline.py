@@ -20,7 +20,16 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
-from demo_lint.core import checks, finite, jumps, limits, stillness, synthetic, tracking
+from demo_lint.core import (
+    checks,
+    finite,
+    jumps,
+    limits,
+    policies,
+    stillness,
+    synthetic,
+    tracking,
+)
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
@@ -35,7 +44,7 @@ from demo_lint.core.faults import (
     expected_checks,
     video_freeze_rows,
 )
-from demo_lint.core.stats import RunningStats
+from demo_lint.core.stats import RunningStats, quantile_stats
 from demo_lint.errors import DatasetFormatError, DemoLintError, MissingDependencyError
 from demo_lint.io import v3_writer
 from demo_lint.io.dataset import (
@@ -85,16 +94,27 @@ def resolve_kernels(backend: str) -> Kernels:
 
 
 def recompute_stats(
-    meta: DatasetMeta, *, include_bookkeeping: bool = False
+    meta: DatasetMeta, *, include_bookkeeping: bool = False, quantiles: bool = False
 ) -> dict[str, dict[str, FloatArray]]:
-    """Mean/std/min/max/count of every numeric feature, streamed episode by episode."""
+    """Mean/std/min/max/count of every numeric feature, streamed episode by episode.
+
+    quantiles: also q01..q99 of the non-bookkeeping features (they hold every value in memory;
+    numeric columns are small). Written stats need them: without q01/q99 Pi0.5 cannot train.
+    """
     feats = [f for f in numeric_features(meta) if include_bookkeeping or f not in BOOKKEEPING]
     running = {f: RunningStats() for f in feats}
+    kept: dict[str, list[FloatArray]] = {f: [] for f in feats if f not in BOOKKEEPING}
     for d in iter_episode_data(meta):
         for f in feats:
             if f in d.numeric:
                 running[f].update(d.numeric[f])
-    return {f: r.finalize() for f, r in running.items() if r.count}
+                if quantiles and f in kept:
+                    kept[f].append(d.numeric[f].reshape(d.numeric[f].shape[0], -1))
+    out = {f: r.finalize() for f, r in running.items() if r.count}
+    for f, parts in kept.items():
+        if parts and f in out:
+            out[f] |= quantile_stats(np.concatenate(parts))
+    return out
 
 
 def joint_limit_spec(
@@ -246,6 +266,10 @@ def lint(
     recomputed = recompute_stats(meta)
     state_dims = meta.features[meta.state_key].shape[0] if meta.state_key else 0
     action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
+    try:
+        requested_policies = policies.parse_policies(settings.policies)
+    except ValueError as exc:
+        raise DemoLintError(str(exc)) from exc
     joint_limits, limit_notes = joint_limit_spec(meta, settings)
     arm_cols = (
         tracking.arm_columns(meta.features[meta.action_key].names, action_dims)
@@ -312,8 +336,11 @@ def lint(
     dataset_findings += checks.joint_limit_findings(results, joint_limits, th)
     l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
     dataset_findings += stat_findings
+    l020, policy_notes = checks.policy_findings(meta, requested_policies)
+    dataset_findings += policy_notes
     dataset_verdicts = {
         "L013": l013,
+        "L020": l020,
         "L004": Verdict.FLAG if any(f.check == "L004" for f in dataset_findings) else Verdict.PASS,
     }
     return Report(
@@ -450,12 +477,12 @@ def inject(
     )
     frozen_camera = _freeze_cameras(out_meta, frozen_rows)
     final = load_meta(out)
-    stats = recompute_stats(final, include_bookkeeping=True)
+    stats = recompute_stats(final, include_bookkeeping=True, quantiles=True)
     arm_moves = _arm_moves_while_frozen(final, frozen_rows, frozen_motion, th)
     for f in ds_faults:  # stale: stats as computed before the last `param` of episodes existed
         keep = final.episodes[: max(1, round(len(final.episodes) * (1 - f.param)))]
         subset = dataclasses.replace(final, episodes=keep)
-        stats = recompute_stats(subset, include_bookkeeping=True)
+        stats = recompute_stats(subset, include_bookkeeping=True, quantiles=True)
     merged = {k: v for k, v in meta.stats.items() if k not in stats}  # keep image stats
     merged.update(stats)
     v3_writer.write_stats(out, merged)
@@ -827,7 +854,7 @@ def _write_edge_edits(
     videos = {ep: p.videos for ep, p in plans.items() if p.changed}
     _rewrite_episode_meta(out_meta, lengths, changed, videos)
     final = load_meta(out)
-    stats = recompute_stats(final, include_bookkeeping=True)
+    stats = recompute_stats(final, include_bookkeeping=True, quantiles=True)
     merged = {k: v for k, v in meta.stats.items() if k not in stats}  # keep image stats
     merged.update(stats)
     v3_writer.write_stats(out, merged)

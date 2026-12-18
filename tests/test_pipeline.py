@@ -19,7 +19,8 @@ SETTINGS = Settings.load(workers=4, backend="python", thumbnails=False)
 
 def test_clean_dataset_passes_everything(small_dataset: Path) -> None:
     r = lint(small_dataset, SETTINGS)
-    assert not r.findings
+    # only L020's info line: which policies train on it (Pi0.5 lacks q01/q99 stats)
+    assert [(f.check, f.severity.value) for f in r.findings] == [("L020", "info")]
     assert all(
         # L019 needs a URDF; L007 needs >= 5 episodes to know the typical follower lag
         v == {"L019": Verdict.SKIP, "L007": Verdict.UNKNOWN}.get(c, Verdict.PASS)

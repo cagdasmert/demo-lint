@@ -65,6 +65,7 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L018", Severity.WARN, "Action jump", "episode", True),
         CheckSpec("L019", Severity.WARN, "Outside URDF joint limits", "episode", True),
         CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
+        CheckSpec("L020", Severity.ERROR, "Policy compatibility", "dataset", False),
     )
 }
 

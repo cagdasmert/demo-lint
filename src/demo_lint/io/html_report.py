@@ -125,13 +125,14 @@ def render_html(report: Report) -> str:
             f'<span class="cnum">{n}</span><span class="csub">flagged · {sev}'
             f"{f' · {unk} unknown' if unk else ''}</span></button>"
         )
-    l013 = report.dataset_verdicts.get("L013", Verdict.SKIP)
-    cards.append(
-        f'<div class="card {"flag-error" if l013 == Verdict.FLAG else "pass"}">'
-        f'<span class="cid">L013</span><span class="ctitle">{_esc(CHECKS["L013"].title)}</span>'
-        f'<span class="cnum">{VERDICT_ICON[l013.value]}</span>'
-        f'<span class="csub">dataset · {l013.value}</span></div>'
-    )
+    for c in ("L013", "L020"):
+        v = report.dataset_verdicts.get(c, Verdict.SKIP)
+        cards.append(
+            f'<div class="card {"flag-error" if v == Verdict.FLAG else "pass"}">'
+            f'<span class="cid">{c}</span><span class="ctitle">{_esc(CHECKS[c].title)}</span>'
+            f'<span class="cnum">{VERDICT_ICON[v.value]}</span>'
+            f'<span class="csub">dataset · {v.value}</span></div>'
+        )
     ds_findings = (
         "".join(
             f'<li class="sev-{f.severity.value}"><b>{f.check}</b> {_esc(f.message)}</li>'

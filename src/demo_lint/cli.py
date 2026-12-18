@@ -86,6 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--quiet", action="store_true", help="summary only, no per-episode table")
     c.add_argument("--urdf", type=Path, default=None, help="robot URDF: check joint limits (L019)")
     c.add_argument(
+        "--policy",
+        default=None,
+        help="policies to judge for L020: act, diffusion, smolvla, pi0, pi05 (comma-separated) "
+        "or all; blocking issues become errors",
+    )
+    c.add_argument(
         "--joint-units",
         choices=["auto", "deg", "rad", "range"],
         default=None,
@@ -230,6 +236,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         thumbnails=False if getattr(args, "no_thumbnails", False) else None,
         urdf=getattr(args, "urdf", None),
         joint_units=getattr(args, "joint_units", None),
+        policies=getattr(args, "policy", None),
     )
 
 
@@ -535,8 +542,9 @@ def print_summary(report: Report, *, per_episode: bool = True) -> None:
         )
     for f in report.dataset_findings:
         print(f"  {f.check} {f.severity.value:5s} {f.message}")
-    if report.dataset_verdicts.get("L013") == Verdict.PASS:
-        print(f"  L013 {CHECKS['L013'].severity.value:5s} {CHECKS['L013'].title:40s}  pass")
+    for c in ("L013", "L020"):
+        if report.dataset_verdicts.get(c) == Verdict.PASS:
+            print(f"  {c} {CHECKS[c].severity.value:5s} {CHECKS[c].title:40s}  pass")
     counts = report.severity_counts()
     rtf = rec / report.elapsed_s if report.elapsed_s else float("nan")
     print(

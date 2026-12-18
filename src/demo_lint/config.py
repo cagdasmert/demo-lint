@@ -22,6 +22,7 @@ class Settings:
     urdf: Path | None = None  # robot URDF for L019 joint limits; None: L019 is skipped
     joint_units: str = "auto"  # dataset joint units for L019: auto, deg, rad or range
     joint_map: dict[str, str] = field(default_factory=dict)  # dataset column -> URDF joint
+    policies: str = ""  # L020: comma-separated policies to judge ("act,pi0", "all"); "": none
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides: object) -> Settings:
@@ -52,6 +53,7 @@ class Settings:
             "workers": int(run_table.get("workers", 0)),
             "backend": str(run_table.get("backend", "auto")),
             "thumbnails": bool(run_table.get("thumbnails", True)),
+            "policies": _policies(run_table.get("policies", "")),
             "hub_cache": Path(env_cache) if env_cache else None,
             "urdf": _relative(path, urdf_table.get("path")),
             "joint_units": str(urdf_table.get("units", "auto")),
@@ -76,3 +78,10 @@ def _relative(config: Path | None, value: object) -> Path | None:
         return None
     p = Path(str(value)).expanduser()
     return p if p.is_absolute() or config is None else config.parent / p
+
+
+def _policies(value: object) -> str:
+    """[run] policies as a string or a list of strings -> 'a,b'."""
+    if isinstance(value, list):
+        return ",".join(str(v) for v in value)
+    return str(value)

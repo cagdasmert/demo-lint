@@ -146,3 +146,22 @@ def compare_stats(
                 worst = max(worst, float(rel.max()))
     mismatches.sort(key=lambda m: -m.rel_diff)
     return StatsComparison(tuple(mismatches), worst, compared, tuple(missing), tuple(count_bad))
+
+
+QUANTILES = (("q01", 0.01), ("q10", 0.10), ("q50", 0.50), ("q90", 0.90), ("q99", 0.99))
+
+
+def quantile_stats(x: FloatArray) -> dict[str, FloatArray]:
+    """q01/q10/q50/q90/q99 per column of x (T, D) or (T,), under LeRobot's stats.json names
+    (Pi0.5 normalizes state and action with q01/q99). Non-finite values are ignored."""
+    a = np.asarray(x, dtype=np.float64)
+    a = a[:, None] if a.ndim == 1 else a.reshape(a.shape[0], -1)
+    out = {}
+    for name, q in QUANTILES:
+        out[name] = np.array(
+            [
+                float(np.quantile(col[np.isfinite(col)], q)) if np.isfinite(col).any() else np.nan
+                for col in a.T
+            ]
+        )
+    return out
