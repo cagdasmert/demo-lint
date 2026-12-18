@@ -339,7 +339,10 @@ def lint(
         results, fps=meta.fps, thresholds=th, joint_names=action_names
     )
     dataset_findings += tracking_notes
-    results = checks.finalize_jumps(results, fps=meta.fps, thresholds=th, joint_names=action_names)
+    results, jump_notes = checks.finalize_jumps(
+        results, fps=meta.fps, thresholds=th, joint_names=action_names
+    )
+    dataset_findings += jump_notes
     dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
     dataset_findings += limit_notes
     dataset_findings += checks.joint_limit_findings(results, joint_limits, th)

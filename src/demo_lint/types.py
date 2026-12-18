@@ -99,6 +99,9 @@ class Thresholds:
     desync_ambiguity: float = 0.06
     desync_mad_floor_frames: float = 0.25
     desync_min_confident: int = 5  # confident episodes needed before dataset statistics are used
+    # an episode shorter than this many search windows (2 * search + 1 frames) is unknown: with
+    # few samples per lag, noise alone gives NCC peaks of 0.5-0.75 (lerobot/xarm_lift_medium)
+    desync_min_windows: float = 3.0
     # L005: idle = nothing (state or action) leaves an eps-box, in units of joint range
     idle_min_s: float = 1.0
     idle_eps: float = 0.02
@@ -303,6 +306,7 @@ class EpisodeResult:
     idle_tail_s: float | None = None
     motion: FloatArray | None = None  # (T, D) state + action in range units (L016); None: still
     action_steps: FloatArray | None = None  # (T - 1, D) |action step| in range units (L018)
+    action_zero_tail: bool = False  # last action row is all zeros (padding; L018 skips that step)
     tracking: Tracking | None = None  # follower lag and residual (L007); None: not measurable
 
 

@@ -103,7 +103,7 @@ tests/            pytest; `-m slow` runs the LeRobot round-trip (AT-4)
 | AT-2 Rust = Python | pass: identical verdicts and findings, max lag diff 0 frames (real data + injected set) | `tests/test_golden.py` |
 | AT-3 ≥ 20× real time | pass: ~150× for 2 cameras, ~100× equivalent for 3 cameras at 640×480 (M4 Pro) | `bench/results/at3_*.md` |
 | AT-4 `fix` round-trip | pass: loads with `LeRobotDataset`, exactly the kept episodes, recomputed stats, source hash unchanged | `tests/test_fix.py` (`-m slow`) |
-| AT-5 field survey | not run: needs 10 public datasets and a human to watch 30 flagged episodes | `bench/survey.py` lints them and writes the review sheet |
+| AT-5 field survey | not met: 10 public datasets, no crashes; of 30 sampled flagged episodes 18 confirmed, 3 false (L018, now fixed), 9 L004 lags too small to confirm by eye: 60% strict, 86% of those judged (target 80%). Judged by Claude from frame sheets, not by a person | `bench/results/at5_2026-12-18.md` |
 
 ## The M2 decision (PRD §6, "why Rust here, honestly")
 

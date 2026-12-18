@@ -208,6 +208,8 @@ def check_episode(
             gap = desync.closer_rival_gap(est) if est.confident else None
             if gap is not None and gap < th.desync_ambiguity:
                 est = dataclasses.replace(est, confident=False, ambiguous=True)
+            if n < th.desync_min_windows * (2 * max_lag + 1):
+                est = dataclasses.replace(est, confident=False)
             lags[v.camera] = est
     verdicts["L004"] = Verdict.SKIP if not lags else Verdict.UNKNOWN
 
@@ -327,7 +329,10 @@ def check_episode(
         idle_tail_s=idle_tail_s,
         action_steps=None
         if data.action is None or action_scale is None
-        else jumps.action_steps(data.action, action_scale),
+        else jumps.action_steps(data.action, action_scale)[
+            : -1 if jumps.zero_padded_tail(data.action) else None
+        ],
+        action_zero_tail=data.action is not None and jumps.zero_padded_tail(data.action),
         tracking=None
         if data.action is None
         or data.state is None
@@ -599,11 +604,12 @@ def finalize_jumps(
     fps: float,
     thresholds: Thresholds,
     joint_names: Sequence[str] | None = None,
-) -> list[EpisodeResult]:
+) -> tuple[list[EpisodeResult], list[Finding]]:
     """L018: per-joint jump thresholds from every episode's action steps, then per-episode flags.
 
     Episodes without action are `skip`; all are `unknown` when the dataset has too few steps
-    to know what a normal step is.
+    to know what a normal step is. The step into a zero-padded last action row is left out and
+    counted in an info note.
     """
     th = thresholds
     limits = jumps.jump_thresholds(
@@ -628,7 +634,19 @@ def finalize_jumps(
         out.append(
             dataclasses.replace(r, verdicts=verdicts, findings=tuple(findings), action_steps=None)
         )
-    return out
+    padded = [r.episode_index for r in results if r.action_zero_tail]
+    notes = []
+    if padded:
+        notes.append(
+            Finding(
+                "L018",
+                Severity.INFO,
+                f"{len(padded)} of {len(results)} episodes end on an all-zero action row "
+                "(padding, not a command); L018 leaves that last step out",
+                details={"episodes": ",".join(map(str, padded[:50]))},
+            )
+        )
+    return out, notes
 
 
 def _jump_finding(

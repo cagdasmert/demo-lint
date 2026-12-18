@@ -7,7 +7,7 @@ import numpy as np
 from demo_lint.config import Settings
 from demo_lint.core.faults import parse_faults
 from demo_lint.core.finite import fill_nonfinite, find_nonfinite, finite_range
-from demo_lint.core.jumps import action_steps, find_jumps, jump_thresholds
+from demo_lint.core.jumps import action_steps, find_jumps, jump_thresholds, zero_padded_tail
 from demo_lint.io.json_report import report_to_dict
 from demo_lint.pipeline import inject, lint, score
 
@@ -61,6 +61,17 @@ def test_spike_is_one_event_and_fast_motion_is_not_a_jump() -> None:
     found = find_jumps(action_steps(a, scale), limits)
     assert [(j.row, j.joint, j.rows) for j in found] == [(149, 1, 3)]
     assert 0.39 < found[0].step < 0.41
+
+
+def test_zero_padded_last_row_is_padding_not_a_jump() -> None:
+    # Open-X style: small delta actions, last row zero-filled (lerobot/tokyo_u_lsmo)
+    a = np.full((50, 3), 0.002)
+    a[-1] = 0.0
+    assert zero_padded_tail(a)
+    assert not zero_padded_tail(np.zeros((5, 3)))  # all-zero episode: not padding of a command
+    b = a.copy()
+    b[-1, 0] = 0.001
+    assert not zero_padded_tail(b)  # one joint nonzero: a real command
 
 
 def test_too_few_steps_cannot_set_a_threshold() -> None:

@@ -33,6 +33,13 @@ def action_steps(action: FloatArray, scale: FloatArray) -> FloatArray:
     return out
 
 
+def zero_padded_tail(action: FloatArray) -> bool:
+    """True when the episode's last action row is exactly zero and the one before is not: end of
+    episode padding (Open-X conversions do this), not a command. L018 leaves that step out."""
+    a = np.asarray(action)
+    return a.shape[0] >= 2 and not a[-1].any() and bool(a[-2].any())
+
+
 def jump_thresholds(
     steps: Sequence[FloatArray], *, quantile: float, ratio: float, floor: float, min_steps: int
 ) -> FloatArray | None:
