@@ -117,3 +117,27 @@ def test_trimmed_dataset_decodes_the_same_frames_in_lerobot(
             assert int(got["episode_index"]) == ep
             for k in keys:
                 assert (got[k] - want[k]).abs().max().item() == 0.0
+
+
+@pytest.mark.slow
+def test_injected_copy_decodes_the_original_in_lerobot(multi_dataset: Path, tmp_path: Path) -> None:
+    """A copy:k episode's row j shows the original's row j + k on every camera, state, action."""
+    pytest.importorskip("lerobot.datasets.dataset_tools", reason="needs demo-lint[fix]")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    out = tmp_path / "copied"
+    m = inject(multi_dataset, out, parse_faults("copy:3"), per_fault=2, seed=5)
+    src = LeRobotDataset("local/src", root=multi_dataset)
+    dst = LeRobotDataset("local/dst", root=out)
+    keys = [*src.meta.video_keys, "observation.state", "action"]
+    for e in m["episodes"]:
+        ep, a = e["episode"], e["original"]
+        s0 = src.meta.episodes[a]["dataset_from_index"]
+        d0 = dst.meta.episodes[ep]["dataset_from_index"]
+        d1 = dst.meta.episodes[ep]["dataset_to_index"]
+        assert d1 - d0 == src.meta.episodes[a]["length"] - 3
+        for j in (0, d1 - d0 - 1):
+            got, want = dst[d0 + j], src[s0 + j + 3]
+            assert int(got["episode_index"]) == ep
+            for k in keys:
+                assert (got[k] - want[k]).abs().max().item() == 0.0

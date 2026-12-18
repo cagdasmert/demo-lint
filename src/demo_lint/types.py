@@ -59,6 +59,7 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L005", Severity.WARN, "Idle head / tail", "episode", True),
         CheckSpec("L006", Severity.ERROR, "Mid-episode freeze", "episode", True),
         CheckSpec("L015", Severity.ERROR, "Frozen camera", "episode", True),
+        CheckSpec("L016", Severity.ERROR, "Duplicate episode", "episode", True),
         CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
     )
 }
@@ -105,6 +106,14 @@ class Thresholds:
     camera_freeze_min_s: float = 0.5
     camera_freeze_eps: float = 0.2
     camera_freeze_travel: float = 0.05
+    # L016: state + action rows within duplicate_eps range units (mean |diff|) of an earlier
+    # episode after a shift of up to duplicate_max_shift_s, over duplicate_min_overlap of the
+    # longer episode; or a video segment shared with an earlier episode. Episodes moving less
+    # than duplicate_min_travel are not compared.
+    duplicate_eps: float = 0.01
+    duplicate_max_shift_s: float = 0.5
+    duplicate_min_overlap: float = 0.8
+    duplicate_min_travel: float = 0.05
     camera_repeat_info_rate: float = 0.05  # report a camera repeating this share of frames (info)
     # L013: relative difference between stats.json and recomputed stats
     stats_rel_tol: float = 0.01
@@ -217,6 +226,7 @@ class EpisodeResult:
     thumbnails: dict[str, bytes]  # camera -> JPEG bytes
     idle_head_s: float | None = None
     idle_tail_s: float | None = None
+    motion: FloatArray | None = None  # (T, D) state + action in range units (L016); None: still
 
 
 @dataclass(frozen=True, slots=True)

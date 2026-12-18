@@ -23,9 +23,9 @@ uv sync --all-extras         # + Rust kernels (rust/, built by maturin) + lerobo
 demo-lint check lerobot/svla_so101_pickplace                 # Hub repo id (downloaded once)
 demo-lint check ./data/my_so101_pick --fail-on error         # CI: exit 1 on any error
 demo-lint check ./data/my_so101_pick --out out/report        # report.json + report.html
-demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,camfreeze:1s,stale:0.2 --out ./corrupt
+demo-lint inject ./clean --faults shift:3,drop:2,idle:2s,freeze:0.8s,camfreeze:1s,copy:5,stale:0.2 --out ./corrupt
 demo-lint score out/corrupt/report.json ./corrupt/demo_lint_faults.json --baseline out/clean/report.json
-demo-lint fix ./data/my_so101_pick --drop L003,L004,L006,L015 --recompute-stats --out ./data/my_so101_pick_clean
+demo-lint fix ./data/my_so101_pick --drop L003,L004,L006,L015,L016 --recompute-stats --out ./data/my_so101_pick_clean
 demo-lint realign ./data/my_so101_pick --report out/report/report.json --out ./aligned  # shift a camera's systematic lag out
 demo-lint review ./data/my_so101_pick --report out/report/report.json   # watch flagged episodes, keep/drop
 demo-lint trim ./aligned --report out/aligned/report.json --out ./trimmed   # cut idle heads/tails to 0.5 s

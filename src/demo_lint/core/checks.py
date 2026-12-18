@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
-from demo_lint.core import desync, stillness, timestamps
+from demo_lint.core import desync, duplicates, stillness, timestamps
 from demo_lint.core.stats import StatsComparison, compare_stats
 from demo_lint.types import (
     CHECKS,
@@ -277,6 +278,13 @@ def check_episode(
         thumbnails={v.camera: v.thumbnail_jpeg for v in videos if v.thumbnail_jpeg},
         idle_head_s=idle_head_s,
         idle_tail_s=idle_tail_s,
+        motion=duplicates.episode_motion(
+            data.state,
+            data.action,
+            state_scale,
+            action_scale,
+            min_travel=th.duplicate_min_travel,
+        ),
     )
 
 
@@ -437,3 +445,64 @@ def check_stats(
         },
     )
     return Verdict.FLAG, [finding], cmp
+
+
+def finalize_duplicates(
+    results: Sequence[EpisodeResult],
+    segments: Mapping[int, Sequence[tuple[str, str, float, float]]],
+    *,
+    fps: float,
+    thresholds: Thresholds,
+) -> list[EpisodeResult]:
+    """L016: flag every copy of an earlier episode; the earliest of a group passes.
+
+    segments: episode -> (camera, video file, from_s, to_s) for each camera. Episodes that
+    barely move are `unknown` unless they share a video segment.
+    """
+    th = thresholds
+    motions = {r.episode_index: r.motion for r in results if r.motion is not None}
+    pairs = duplicates.merge_pairs(
+        duplicates.find_motion_duplicates(
+            motions,
+            eps=th.duplicate_eps,
+            max_shift=max(0, round(th.duplicate_max_shift_s * fps)),
+            min_overlap=th.duplicate_min_overlap,
+        ),
+        duplicates.find_shared_segments(segments),
+    )
+    by_copy = {p.copy: p for p in pairs}
+    out = []
+    for r in results:
+        verdicts = dict(r.verdicts)
+        findings = list(r.findings)
+        p = by_copy.get(r.episode_index)
+        if p is not None:
+            verdicts["L016"] = Verdict.FLAG
+            findings.append(_duplicate_finding(p, fps))
+        else:
+            verdicts["L016"] = Verdict.PASS if r.motion is not None else Verdict.UNKNOWN
+        out.append(dataclasses.replace(r, verdicts=verdicts, findings=tuple(findings), motion=None))
+    return out
+
+
+def _duplicate_finding(p: duplicates.DuplicatePair, fps: float) -> Finding:
+    how = []
+    if p.distance is not None:
+        shift = (
+            f", shifted {abs(p.shift_frames)} frame(s) ({abs(p.shift_frames) / fps:.2f} s)"
+            if p.shift_frames
+            else ""
+        )
+        how.append(f"state and action match within {p.distance * 100:.2f}% of joint range{shift}")
+    if p.camera is not None:
+        how.append(f"{p.camera} plays the same video segment")
+    details: dict[str, Any] = {"original_episode": p.original, "shift_frames": p.shift_frames}
+    if p.distance is not None:
+        details["distance"] = round(p.distance, 5)
+    return _finding(
+        "L016",
+        f"copy of episode {p.original}: " + "; ".join(how),
+        episode=p.copy,
+        camera=p.camera,
+        details=details,
+    )

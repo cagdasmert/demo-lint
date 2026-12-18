@@ -23,6 +23,7 @@ from demo_lint.core import checks, stillness, synthetic
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
+    COPY_FAULTS,
     DATASET_FAULTS,
     EPISODE_FAULTS,
     VIDEO_FAULTS,
@@ -33,7 +34,7 @@ from demo_lint.core.faults import (
     video_freeze_rows,
 )
 from demo_lint.core.stats import RunningStats
-from demo_lint.errors import DemoLintError, MissingDependencyError
+from demo_lint.errors import DatasetFormatError, DemoLintError, MissingDependencyError
 from demo_lint.io import v3_writer
 from demo_lint.io.dataset import (
     BOOKKEEPING,
@@ -181,6 +182,11 @@ def lint(
 
     results.sort(key=lambda r: r.episode_index)
     results, dataset_findings = checks.finalize_desync(results, fps=meta.fps, thresholds=th)
+    segments = {
+        e.episode_index: [(cam, str(v.path), v.from_s, v.to_s) for cam, v in e.videos.items()]
+        for e in selected
+    }
+    results = checks.finalize_duplicates(results, segments, fps=meta.fps, thresholds=th)
     dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
     l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
     dataset_findings += stat_findings
@@ -263,6 +269,9 @@ def inject(
         for ep in order[i * k : (i + 1) * k]:
             assignment[ep] = f
 
+    originals = _pick_originals(meta, assignment, rng)  # copy episode -> clean original
+    source_cols = {a: _episode_columns(meta, a) for a in originals.values()}
+
     shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", *EDIT_MANIFESTS))
     out_meta = load_meta(out)
     state_key = out_meta.state_key
@@ -276,6 +285,10 @@ def inject(
         if ep not in assignment:
             return None
         fault = assignment[ep]
+        if fault.kind in COPY_FAULTS:
+            if ep not in originals:
+                return None
+            return _copy_rows(source_cols[originals[ep]], ep, int(fault.param))
         if fault.kind in VIDEO_FAULTS:
             action = cols.get(meta.action_key) if meta.action_key else None
             frozen_rows[ep] = video_freeze_rows(cols[state_key], action, fault.param, meta.fps)
@@ -286,7 +299,16 @@ def inject(
         )
 
     lengths, per_episode_cols = _rewrite_data(out_meta, corrupt)
-    _rewrite_episode_meta(out_meta, lengths, per_episode_cols)
+    copied_videos: dict[int, dict[str, tuple[float, float]]] = {}
+    copied_files: dict[int, dict[str, Path]] = {}
+    for b, a in originals.items():
+        trim = int(assignment[b].param) / meta.fps
+        src_ep = meta.episodes[a]
+        copied_videos[b] = {c: (v.from_s + trim, v.to_s) for c, v in src_ep.videos.items()}
+        copied_files[b] = {c: v.path for c, v in src_ep.videos.items()}
+    _rewrite_episode_meta(
+        out_meta, lengths, per_episode_cols, videos=copied_videos, video_files=copied_files
+    )
     frozen_camera = _freeze_cameras(out_meta, frozen_rows)
     final = load_meta(out)
     stats = recompute_stats(final, include_bookkeeping=True)
@@ -316,7 +338,9 @@ def inject(
                 "fault": f.kind,
                 "param": f.param,
                 "label": f.label(),
-                "expected": list(expected_checks(f, th)) if arm_moves.get(ep, True) else [],
+                "expected": list(expected_checks(f, th))
+                if arm_moves.get(ep, True) and (f.kind not in COPY_FAULTS or ep in originals)
+                else [],
                 "allowed": list(allowed_checks(f)),
             }
             | (
@@ -329,6 +353,7 @@ def inject(
                 if ep in frozen_rows
                 else {}
             )
+            | ({"original": originals[ep]} if ep in originals else {})
             for ep, f in sorted(assignment.items())
         ],
         "dataset": [
@@ -346,6 +371,50 @@ def inject(
 
 
 EpisodeTransform = Callable[[int, dict[str, FloatArray]], dict[str, FloatArray] | None]
+
+
+def _pick_originals(
+    meta: DatasetMeta, assignment: dict[int, FaultSpec], rng: np.random.Generator
+) -> dict[int, int]:
+    """For each `copy` episode, a clean (unassigned) episode with a lower index to copy, so the
+    copy is the later of the two as L016 reports it, and at least one second long once the
+    copy's head is trimmed (a 1-frame stub copied is no demonstration). Each original is used
+    once; a copy with no candidate left stays unchanged (and is not expected to be flagged)."""
+    used: set[int] = set()
+    out: dict[int, int] = {}
+    for b in sorted(e for e, f in assignment.items() if f.kind in COPY_FAULTS):
+        trim = int(assignment[b].param)
+        pool = [
+            e.episode_index
+            for e in meta.episodes
+            if e.episode_index < b
+            and e.length >= trim + meta.fps
+            and e.episode_index not in assignment
+            and e.episode_index not in used
+        ]
+        if pool:
+            a = int(rng.choice(pool))
+            used.add(a)
+            out[b] = a
+    return out
+
+
+def _episode_columns(meta: DatasetMeta, episode: int) -> dict[str, FloatArray]:
+    """Every data column of one episode, as read from its parquet file."""
+    ep = meta.episodes[episode]
+    table = pq.read_table(ep.data_file)
+    rows = np.flatnonzero(table.column("episode_index").to_numpy() == episode)
+    return {n: column_to_numpy(table.column(n).take(pa.array(rows))) for n in table.column_names}
+
+
+def _copy_rows(cols: dict[str, FloatArray], episode: int, trim: int) -> dict[str, FloatArray]:
+    """`cols` of another episode as rows of `episode`, minus the first `trim` rows."""
+    n = cols["timestamp"].shape[0]
+    trim = max(0, min(trim, n - 2))
+    out = {k: v[trim:].copy() for k, v in cols.items()}
+    out["timestamp"] = out["timestamp"] - out["timestamp"][0]
+    out["episode_index"] = np.full_like(out["episode_index"], episode)
+    return out
 
 
 def _arm_moves_while_frozen(
@@ -448,10 +517,12 @@ def _rewrite_episode_meta(
     lengths: dict[int, int],
     changed: dict[int, dict[str, FloatArray]],
     videos: dict[int, dict[str, tuple[float, float]]] | None = None,
+    video_files: dict[int, dict[str, Path]] | None = None,
 ) -> None:
     """Update length / dataset_from_index / dataset_to_index, numeric per-episode stats of
-    changed episodes, and (from `videos`: episode -> camera -> (from_s, to_s)) video segment
-    bounds in every meta/episodes file."""
+    changed episodes, (from `videos`: episode -> camera -> (from_s, to_s)) video segment
+    bounds, and (from `video_files`: episode -> camera -> mp4 path) which video file each
+    segment lives in, in every meta/episodes file."""
     files = sorted((meta.root / "meta" / "episodes").glob("chunk-*/file-*.parquet"))
     start = 0
     starts: dict[int, int] = {}
@@ -496,10 +567,27 @@ def _rewrite_episode_meta(
                     if e in videos and cam in videos[e]:
                         vals[i] = float(videos[e][cam][bound])
                 updates[col] = vals
+        for cam in meta.video_keys:
+            for part, col in ((0, f"videos/{cam}/chunk_index"), (1, f"videos/{cam}/file_index")):
+                if not video_files or col not in table.column_names:
+                    continue
+                vals = table.column(col).to_pylist()
+                for i, e in enumerate(eps):
+                    if e in video_files and cam in video_files[e]:
+                        vals[i] = _chunk_file(video_files[e][cam])[part]
+                updates[col] = vals
         for name, values in updates.items():
             i = table.column_names.index(name)
             table = table.set_column(i, name, pa.array(values, type=table.schema.field(name).type))
         v3_writer.write_parquet(f, table)
+
+
+def _chunk_file(path: Path) -> tuple[int, int]:
+    """.../chunk-001/file-002.mp4 -> (1, 2)."""
+    try:
+        return int(path.parent.name.split("-")[1]), int(path.stem.split("-")[1])
+    except (IndexError, ValueError) as exc:
+        raise DatasetFormatError(f"unexpected video path {path}") from exc
 
 
 # --------------------------------------------------------------------------------------------

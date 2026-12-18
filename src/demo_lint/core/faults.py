@@ -13,15 +13,17 @@ import numpy as np
 from demo_lint.errors import DemoLintError
 from demo_lint.types import FloatArray, Thresholds
 
-EPISODE_FAULTS = ("shift", "drop", "dup", "idle", "freeze", "camfreeze")
+EPISODE_FAULTS = ("shift", "drop", "dup", "idle", "freeze", "camfreeze", "copy")
 VIDEO_FAULTS = ("camfreeze",)  # episode faults applied to a video file, not to data rows
+COPY_FAULTS = ("copy",)  # the episode is replaced by another episode (data and video)
 DATASET_FAULTS = ("stale",)
 
 
 @dataclass(frozen=True, slots=True)
 class FaultSpec:
     kind: str
-    param: float  # frames for shift/drop/dup, seconds for idle/freeze/camfreeze, fraction: stale
+    param: float  # frames: shift/drop/dup/copy (copy: head frames trimmed); seconds:
+    # idle/freeze/camfreeze; fraction: stale
 
     def label(self) -> str:
         unit = "s" if self.kind in ("idle", "freeze", "camfreeze") else ""
@@ -61,6 +63,8 @@ def expected_checks(fault: FaultSpec, th: Thresholds) -> tuple[str, ...]:
         return ("L006",) if p > th.freeze_min_s else ()
     if k == "camfreeze":
         return ("L015",) if p > th.camera_freeze_min_s else ()
+    if k == "copy":
+        return ("L016",)
     if k == "stale":
         return ("L013",)
     raise DemoLintError(f"unknown fault {k}")
@@ -73,7 +77,10 @@ def allowed_checks(fault: FaultSpec) -> tuple[str, ...]:
     drop/dup: rows after the edit are misaligned with the video by n frames (L004).
     idle/freeze: the video still shows the motion that was overwritten in the data (L004).
     camfreeze: the frozen picture removes video motion from the correlation (L004).
+    copy: the copy inherits whatever the original episode carries (every episode check).
     """
+    if fault.kind in COPY_FAULTS:
+        return ("L001", "L002", "L003", "L004", "L005", "L006", "L015")
     return {
         "shift": ("L005",),
         "drop": ("L004",),
@@ -154,8 +161,8 @@ def apply_fault(
         src = out[action_key] if action_key and action_key in out else out[state_key]
         p = _best_freeze_start(src, m)
         out[state_key][p : p + m] = out[state_key][p]
-    elif fault.kind in VIDEO_FAULTS:
-        pass  # the pipeline edits the video file; data rows stay as they are
+    elif fault.kind in VIDEO_FAULTS + COPY_FAULTS:
+        pass  # the pipeline edits the video file or copies another episode
     else:
         raise DemoLintError(f"{fault.kind} is not an episode fault")
     return out
