@@ -41,7 +41,7 @@ from demo_lint.types import CHECKS, Report, Severity, Verdict
 log = logging.getLogger("demo_lint")
 
 EXIT_OK, EXIT_FINDINGS, EXIT_USAGE = 0, 1, 2
-DEFAULT_DROP = "L003,L004,L006,L015,L016"
+DEFAULT_DROP = "L003,L004,L006,L015,L016,L017"
 MARK = {Verdict.PASS: ".", Verdict.FLAG: "X", Verdict.UNKNOWN: "?", Verdict.SKIP: "-"}
 
 

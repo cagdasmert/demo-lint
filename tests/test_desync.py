@@ -89,3 +89,25 @@ def test_verdict_does_not_depend_on_other_episodes() -> None:
         ja = judge_lag(_est(lag), a, **KW)  # type: ignore[arg-type]
         jb = judge_lag(_est(lag), b, **KW)  # type: ignore[arg-type]
         assert ja.flagged == jb.flagged == (abs(lag) > 1.0)
+
+
+def _two_peak_estimate(near: float, far: float) -> LagEstimate:
+    """NCC curve over -15..15 with a peak at 0 (height near) and one at +9 (height far)."""
+    lags = np.arange(-15, 16, dtype=np.float64)
+    curve = (
+        0.1 + near * np.exp(-0.5 * (lags / 1.5) ** 2) + far * np.exp(-0.5 * ((lags - 9) / 1.5) ** 2)
+    )
+    i = int(np.argmax(curve))
+    return LagEstimate(float(lags[i]), float(curve[i]), 0.0, True, lags, curve)
+
+
+def test_closer_rival_gap_measures_the_lead_over_a_peak_nearer_zero() -> None:
+    from demo_lint.core.desync import closer_rival_gap
+
+    est = _two_peak_estimate(0.45, 0.49)
+    assert est.lag_frames == 9.0
+    gap = closer_rival_gap(est)
+    assert gap is not None and 0.03 < gap < 0.05
+    assert closer_rival_gap(_two_peak_estimate(0.0, 0.6)) is None  # one peak only
+    near_wins = _two_peak_estimate(0.6, 0.3)
+    assert near_wins.lag_frames == 0.0 and closer_rival_gap(near_wins) is None

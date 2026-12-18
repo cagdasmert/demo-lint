@@ -112,6 +112,30 @@ def estimate_lag(
     )
 
 
+def closer_rival_gap(est: LagEstimate, *, min_own: float = 0.05) -> float | None:
+    """How far the chosen peak rises above the best distinct peak that lies closer to zero lag
+    (NCC units), or None if there is none.
+
+    A small gap means two readings of the episode fit almost equally well, one of them nearer
+    to "in sync": the tie rule in `estimate_lag` resolves gaps up to its margin towards zero,
+    and a gap just above it should not flip the episode to the far lag (L004 `unknown`).
+    Distinct as in `_competing_peak`: >= 3 samples away, own prominence >= min_own.
+    """
+    c = est.curve
+    if c.size < 3:
+        return None
+    i = int(np.argmin(np.abs(est.lags - round(est.lag_frames))))
+    centre = int(np.argmin(np.abs(est.lags)))
+    best: float | None = None
+    for j in _local_maxima(c):
+        if abs(j - i) < 3 or abs(j - centre) >= abs(i - centre):
+            continue
+        lo, hi = sorted((i, j))
+        if c[j] - float(c[lo : hi + 1].min()) >= min_own:
+            best = float(c[j]) if best is None else max(best, float(c[j]))
+    return None if best is None else float(c[i]) - best
+
+
 def _local_maxima(c: FloatArray) -> list[int]:
     return [j for j in range(1, c.size - 1) if c[j] >= c[j - 1] and c[j] >= c[j + 1]]
 

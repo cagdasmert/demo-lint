@@ -56,6 +56,16 @@ def finding_marks(finding: dict[str, Any], fps: float, duration_s: float) -> lis
         t0 = float(d["start_s"])
         what = "state frozen" if check == "L006" else f"{finding.get('camera') or 'camera'} frozen"
         marks.append({"t0": t0, "t1": t0 + float(d.get("duration_s") or 0), "label": what})
+    elif check in ("L017", "L018") and d.get("start_s") is not None:
+        t0 = float(d["start_s"])
+        what = (
+            f"{d.get('feature', 'value')} NaN/Inf"
+            if check == "L017"
+            else f"{d.get('joint_name', 'action')} jump"
+        )
+        # at least one frame wide so the mark is visible on the timeline
+        t1 = t0 + max(float(d.get("duration_s") or 0), 1.0 / fps)
+        marks.append({"t0": t0, "t1": t1, "label": what})
     for m in marks:
         m["check"] = check
         m["t0"], m["t1"] = round(max(0.0, m["t0"]), 3), round(min(duration_s, m["t1"]), 3)

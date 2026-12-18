@@ -41,6 +41,12 @@ def test_marks_point_at_the_flagged_moments() -> None:
         _f("L015", start_s=4.0, duration_s=1.0) | {"camera": "wrist"}, fps=30.0, duration_s=10.0
     )
     assert [(m["t0"], m["t1"], m["label"]) for m in cam] == [(4.0, 5.0, "wrist frozen")]
+    jump = finding_marks(
+        _f("L018", start_s=2.0, duration_s=0.033, joint_name="gripper.pos"),
+        fps=30.0,
+        duration_s=10.0,
+    )
+    assert [(m["t0"], m["label"]) for m in jump] == [(2.0, "gripper.pos jump")]
     assert finding_marks(_f("L004", lag_frames=3.0), fps=30.0, duration_s=10.0) == []
 
 

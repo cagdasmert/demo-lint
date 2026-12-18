@@ -60,6 +60,8 @@ CHECKS: dict[str, CheckSpec] = {
         CheckSpec("L006", Severity.ERROR, "Mid-episode freeze", "episode", True),
         CheckSpec("L015", Severity.ERROR, "Frozen camera", "episode", True),
         CheckSpec("L016", Severity.ERROR, "Duplicate episode", "episode", True),
+        CheckSpec("L017", Severity.ERROR, "NaN / Inf values", "episode", True),
+        CheckSpec("L018", Severity.WARN, "Action jump", "episode", True),
         CheckSpec("L013", Severity.ERROR, "Stale stats.json", "dataset", False),
     )
 }
@@ -89,6 +91,9 @@ class Thresholds:
     desync_search_s: float = 0.5
     desync_min_peak: float = 0.3
     desync_tie_margin: float = 0.03  # near-equal NCC peaks: the one closest to zero lag wins
+    # a peak farther from zero lag that beats a distinct closer peak by less than this is
+    # ambiguous: `unknown`, not a flag (between tie_margin and this the reading could go either way)
+    desync_ambiguity: float = 0.06
     desync_mad_floor_frames: float = 0.25
     desync_min_confident: int = 5  # confident episodes needed before dataset statistics are used
     # L005: idle = nothing (state or action) leaves an eps-box, in units of joint range
@@ -114,6 +119,17 @@ class Thresholds:
     duplicate_max_shift_s: float = 0.5
     duplicate_min_overlap: float = 0.8
     duplicate_min_travel: float = 0.05
+    # joint range for every range-unit threshold: max - min of the finite values, or the
+    # spread between the scale_tail and 1 - scale_tail quantiles where max - min is more than
+    # scale_stretch times that (a few glitched rows stretch it)
+    scale_tail: float = 0.001
+    scale_stretch: float = 1.25
+    # L018: a one-frame action step above jump_ratio x the dataset's jump_quantile step of that
+    # joint and above jump_min range units; judged only with >= jump_min_steps steps in all
+    jump_quantile: float = 0.99
+    jump_ratio: float = 6.0
+    jump_min: float = 0.1
+    jump_min_steps: int = 300
     camera_repeat_info_rate: float = 0.05  # report a camera repeating this share of frames (info)
     # L013: relative difference between stats.json and recomputed stats
     stats_rel_tol: float = 0.01
@@ -206,9 +222,10 @@ class LagEstimate:
     lag_frames: float
     peak: float  # normalized cross-correlation at the peak, -1..1
     prominence: float  # peak minus the best distinct competing peak (reported, not gated)
-    confident: bool  # peak >= min_peak and not on the search boundary
+    confident: bool  # peak >= min_peak, not on the search boundary, not ambiguous
     lags: FloatArray  # (L,) integer lags searched, in frames
     curve: FloatArray  # (L,) NCC at each lag
+    ambiguous: bool = False  # a distinct peak closer to zero lag is within desync_ambiguity
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +244,7 @@ class EpisodeResult:
     idle_head_s: float | None = None
     idle_tail_s: float | None = None
     motion: FloatArray | None = None  # (T, D) state + action in range units (L016); None: still
+    action_steps: FloatArray | None = None  # (T - 1, D) |action step| in range units (L018)
 
 
 @dataclass(frozen=True, slots=True)

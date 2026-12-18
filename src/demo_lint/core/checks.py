@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from demo_lint.core import desync, duplicates, stillness, timestamps
+from demo_lint.core import desync, duplicates, finite, jumps, stillness, timestamps
 from demo_lint.core.stats import StatsComparison, compare_stats
 from demo_lint.types import (
     CHECKS,
@@ -89,6 +89,19 @@ def check_episode(
     th = thresholds
     findings: list[Finding] = []
     verdicts: dict[str, Verdict] = {}
+
+    # L017 NaN / Inf; the other checks then see the bad cells interpolated
+    nonfinite = finite.find_nonfinite(data.numeric)
+    verdicts["L017"] = Verdict.FLAG if nonfinite else Verdict.PASS
+    for nf in nonfinite:
+        findings.append(_nonfinite_finding(nf, ep, fps))
+    if nonfinite:
+        data = dataclasses.replace(
+            data,
+            timestamps=finite.fill_nonfinite(data.timestamps),
+            state=None if data.state is None else finite.fill_nonfinite(data.state),
+            action=None if data.action is None else finite.fill_nonfinite(data.action),
+        )
     ts = data.timestamps
     n_rows = int(ts.shape[0])
 
@@ -155,13 +168,17 @@ def check_episode(
         max_lag = max(1, round(th.desync_search_s * fps))
         for v in videos:
             n = min(v.energy.size, state_energy.size)
-            lags[v.camera] = kernels.estimate_lag(
+            est = kernels.estimate_lag(
                 state_energy[:n],
                 v.energy[:n],
                 max_lag=max_lag,
                 min_peak=th.desync_min_peak,
                 tie_margin=th.desync_tie_margin,
             )
+            gap = desync.closer_rival_gap(est) if est.confident else None
+            if gap is not None and gap < th.desync_ambiguity:
+                est = dataclasses.replace(est, confident=False, ambiguous=True)
+            lags[v.camera] = est
     verdicts["L004"] = Verdict.SKIP if not lags else Verdict.UNKNOWN
 
     # L005 idle head / tail, L006 mid-episode freeze
@@ -278,6 +295,9 @@ def check_episode(
         thumbnails={v.camera: v.thumbnail_jpeg for v in videos if v.thumbnail_jpeg},
         idle_head_s=idle_head_s,
         idle_tail_s=idle_tail_s,
+        action_steps=None
+        if data.action is None or action_scale is None
+        else jumps.action_steps(data.action, action_scale),
         motion=duplicates.episode_motion(
             data.state,
             data.action,
@@ -505,4 +525,86 @@ def _duplicate_finding(p: duplicates.DuplicatePair, fps: float) -> Finding:
         episode=p.copy,
         camera=p.camera,
         details=details,
+    )
+
+
+def _nonfinite_finding(nf: finite.NonFinite, episode: int, fps: float) -> Finding:
+    kind = "NaN" if nf.nan == nf.cells else ("Inf" if nf.nan == 0 else "NaN/Inf")
+    cols = "" if nf.columns == (0,) else f" (columns {', '.join(map(str, nf.columns))})"
+    return _finding(
+        "L017",
+        f"{nf.feature}: {nf.cells} {kind} value(s) in {nf.rows} row(s){cols}, "
+        f"first at t={nf.first_row / fps:.2f} s",
+        episode=episode,
+        details={
+            "feature": nf.feature,
+            "cells": nf.cells,
+            "rows": nf.rows,
+            "nan": nf.nan,
+            "columns": list(nf.columns),
+            "start_s": round(nf.first_row / fps, 3),
+            "duration_s": round(1 / fps, 3),
+        },
+    )
+
+
+def finalize_jumps(
+    results: Sequence[EpisodeResult],
+    *,
+    fps: float,
+    thresholds: Thresholds,
+    joint_names: Sequence[str] | None = None,
+) -> list[EpisodeResult]:
+    """L018: per-joint jump thresholds from every episode's action steps, then per-episode flags.
+
+    Episodes without action are `skip`; all are `unknown` when the dataset has too few steps
+    to know what a normal step is.
+    """
+    th = thresholds
+    limits = jumps.jump_thresholds(
+        [r.action_steps for r in results if r.action_steps is not None],
+        quantile=th.jump_quantile,
+        ratio=th.jump_ratio,
+        floor=th.jump_min,
+        min_steps=th.jump_min_steps,
+    )
+    out = []
+    for r in results:
+        verdicts = dict(r.verdicts)
+        findings = list(r.findings)
+        if r.action_steps is None:
+            verdicts["L018"] = Verdict.SKIP
+        elif limits is None or r.action_steps.shape[1] != limits.shape[0]:
+            verdicts["L018"] = Verdict.UNKNOWN
+        else:
+            found = jumps.find_jumps(r.action_steps, limits)
+            verdicts["L018"] = Verdict.FLAG if found else Verdict.PASS
+            findings += [_jump_finding(j, r.episode_index, fps, joint_names) for j in found]
+        out.append(
+            dataclasses.replace(r, verdicts=verdicts, findings=tuple(findings), action_steps=None)
+        )
+    return out
+
+
+def _jump_finding(
+    j: jumps.Jump, episode: int, fps: float, joint_names: Sequence[str] | None
+) -> Finding:
+    name = (
+        joint_names[j.joint] if joint_names and j.joint < len(joint_names) else f"joint {j.joint}"
+    )
+    shape = "spike" if j.rows > 2 else "step"
+    return _finding(
+        "L018",
+        f"action {name}: {shape} of {j.step * 100:.0f}% of its range in one frame at "
+        f"t={j.row / fps:.2f} s ({j.step / j.threshold:.1f}x the jump threshold "
+        f"{j.threshold * 100:.0f}%)",
+        episode=episode,
+        details={
+            "joint": j.joint,
+            "joint_name": name,
+            "step": round(j.step, 4),
+            "threshold": round(j.threshold, 4),
+            "start_s": round(j.row / fps, 3),
+            "duration_s": round((j.rows - 1) / fps, 3),
+        },
     )

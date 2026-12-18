@@ -19,7 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from demo_lint.config import Settings
-from demo_lint.core import checks, stillness, synthetic
+from demo_lint.core import checks, finite, jumps, stillness, synthetic
 from demo_lint.core import realign as realign_core
 from demo_lint.core.checks import Kernels
 from demo_lint.core.faults import (
@@ -91,14 +91,23 @@ def recompute_stats(
     return {f: r.finalize() for f, r in running.items() if r.count}
 
 
-def joint_scale(stats: dict[str, FloatArray] | None, dims: int) -> FloatArray:
-    """Per-joint range (max - min) used to make thresholds unit-free; 1.0 where unknown/zero."""
-    if not stats or "max" not in stats or "min" not in stats:
-        return np.ones(dims)
-    rng = np.ravel(stats["max"] - stats["min"]).astype(np.float64)
-    if rng.size != dims:
-        return np.ones(dims)
-    return np.where(rng > 1e-9, rng, 1.0)
+def motion_scales(meta: DatasetMeta, *, tail: float, stretch: float) -> dict[str, FloatArray]:
+    """Per-joint range of state and action for range-unit thresholds (1.0 where a joint never
+    moves): see `finite.finite_range`. Not max - min from stats.json: a NaN would make it NaN,
+    and one glitched row (a spike, an Inf) would stretch the range and shrink every other
+    episode's motion with it."""
+    keys = [k for k in (meta.state_key, meta.action_key) if k is not None]
+    rows: dict[str, list[FloatArray]] = {k: [] for k in keys}
+    for d in iter_episode_data(meta):
+        for k in keys:
+            if k in d.numeric:
+                rows[k].append(d.numeric[k].reshape(d.numeric[k].shape[0], -1))
+    out = {}
+    for k, parts in rows.items():
+        if parts:
+            spread = finite.finite_range(np.concatenate(parts), tail=tail, stretch=stretch)
+            out[k] = np.where(spread > 1e-9, spread, 1.0)
+    return out
 
 
 def episode_signals(
@@ -141,8 +150,9 @@ def lint(
     recomputed = recompute_stats(meta)
     state_dims = meta.features[meta.state_key].shape[0] if meta.state_key else 0
     action_dims = meta.features[meta.action_key].shape[0] if meta.action_key else 0
-    state_scale = joint_scale(recomputed.get(meta.state_key or ""), state_dims)
-    action_scale = joint_scale(recomputed.get(meta.action_key or ""), action_dims)
+    scales = motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)
+    state_scale = scales.get(meta.state_key or "", np.ones(state_dims))
+    action_scale = scales.get(meta.action_key or "", np.ones(action_dims))
     span = checks.camera_freeze_span(meta.fps, th)
 
     def job(ep: EpisodeMeta, data: EpisodeData) -> EpisodeResult:
@@ -187,6 +197,8 @@ def lint(
         for e in selected
     }
     results = checks.finalize_duplicates(results, segments, fps=meta.fps, thresholds=th)
+    action_names = meta.features[meta.action_key].names if meta.action_key else None
+    results = checks.finalize_jumps(results, fps=meta.fps, thresholds=th, joint_names=action_names)
     dataset_findings += checks.camera_repeat_findings(results, fps=meta.fps, thresholds=th)
     l013, stat_findings, _ = checks.check_stats(meta.stats, recomputed, thresholds=th)
     dataset_findings += stat_findings
@@ -270,6 +282,11 @@ def inject(
             assignment[ep] = f
 
     originals = _pick_originals(meta, assignment, rng)  # copy episode -> clean original
+    joint, joint_range, jump_limit = (
+        _jump_reference(meta, th)
+        if any(f.kind in ("nan", "jump") for f in assignment.values())
+        else (0, 1.0, 0.0)
+    )
     source_cols = {a: _episode_columns(meta, a) for a in originals.values()}
 
     shutil.copytree(src, out, ignore=shutil.ignore_patterns(".cache", *EDIT_MANIFESTS))
@@ -295,7 +312,13 @@ def inject(
             frozen_motion[ep] = (cols[state_key], action)
             return None
         return apply_fault(
-            cols, fault, fps=meta.fps, state_key=state_key, action_key=meta.action_key
+            cols,
+            fault,
+            fps=meta.fps,
+            state_key=state_key,
+            action_key=meta.action_key,
+            joint=joint,
+            joint_range=joint_range,
         )
 
     lengths, per_episode_cols = _rewrite_data(out_meta, corrupt)
@@ -312,7 +335,7 @@ def inject(
     frozen_camera = _freeze_cameras(out_meta, frozen_rows)
     final = load_meta(out)
     stats = recompute_stats(final, include_bookkeeping=True)
-    arm_moves = _arm_moves_while_frozen(final, stats, frozen_rows, frozen_motion, th)
+    arm_moves = _arm_moves_while_frozen(final, frozen_rows, frozen_motion, th)
     for f in ds_faults:  # stale: stats as computed before the last `param` of episodes existed
         keep = final.episodes[: max(1, round(len(final.episodes) * (1 - f.param)))]
         subset = dataclasses.replace(final, episodes=keep)
@@ -339,7 +362,9 @@ def inject(
                 "param": f.param,
                 "label": f.label(),
                 "expected": list(expected_checks(f, th))
-                if arm_moves.get(ep, True) and (f.kind not in COPY_FAULTS or ep in originals)
+                if arm_moves.get(ep, True)
+                and (f.kind not in COPY_FAULTS or ep in originals)
+                and (f.kind != "jump" or (f.param >= JUMP_MARGIN * jump_limit and lengths[ep] >= 3))
                 else [],
                 "allowed": list(allowed_checks(f)),
             }
@@ -354,6 +379,12 @@ def inject(
                 else {}
             )
             | ({"original": originals[ep]} if ep in originals else {})
+            | (
+                {"joint": joint, "start_s": round(lengths[ep] // 2 / meta.fps, 3)}
+                if f.kind in ("nan", "jump")
+                else {}
+            )
+            | ({"jump_threshold": round(jump_limit, 4)} if f.kind == "jump" else {})
             for ep, f in sorted(assignment.items())
         ],
         "dataset": [
@@ -371,6 +402,34 @@ def inject(
 
 
 EpisodeTransform = Callable[[int, dict[str, FloatArray]], dict[str, FloatArray] | None]
+
+
+JUMP_MARGIN = 1.2  # a jump:x spike must clear the joint's threshold by this factor to count
+
+
+def _jump_reference(meta: DatasetMeta, th: Thresholds) -> tuple[int, float, float]:
+    """(joint, its range, its L018 threshold in range units) for nan/jump faults: the action
+    joint with the lowest jump threshold in the clean source, where a spike is most visible."""
+    key = meta.action_key or meta.state_key
+    if key is None:
+        return 0, 1.0, 0.0
+    scale = motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)[key]
+    steps = [
+        jumps.action_steps(d.numeric[key].reshape(d.numeric[key].shape[0], -1), scale)
+        for d in iter_episode_data(meta)
+        if key in d.numeric
+    ]
+    limits = jumps.jump_thresholds(
+        steps,
+        quantile=th.jump_quantile,
+        ratio=th.jump_ratio,
+        floor=th.jump_min,
+        min_steps=th.jump_min_steps,
+    )
+    if limits is None:
+        return 0, float(scale[0]), float("inf")
+    j = int(np.argmin(limits))
+    return j, float(scale[j]), float(limits[j])
 
 
 def _pick_originals(
@@ -419,7 +478,6 @@ def _copy_rows(cols: dict[str, FloatArray], episode: int, trim: int) -> dict[str
 
 def _arm_moves_while_frozen(
     meta: DatasetMeta,
-    stats: dict[str, dict[str, FloatArray]],
     frozen_rows: dict[int, tuple[int, int]],
     motion: dict[int, tuple[FloatArray, FloatArray | None]],
     th: Thresholds,
@@ -432,13 +490,9 @@ def _arm_moves_while_frozen(
     """
     if not frozen_rows or meta.state_key is None:
         return {}
-    dims = meta.features[meta.state_key].shape[0]
-    state_scale = joint_scale(stats.get(meta.state_key), dims)
-    action_scale = None
-    if meta.action_key is not None:
-        action_scale = joint_scale(
-            stats.get(meta.action_key), meta.features[meta.action_key].shape[0]
-        )
+    scales = motion_scales(meta, tail=th.scale_tail, stretch=th.scale_stretch)
+    state_scale = scales[meta.state_key]
+    action_scale = scales.get(meta.action_key) if meta.action_key is not None else None
     span = checks.camera_freeze_span(meta.fps, th)
     out = {}
     for ep, (start, rows) in frozen_rows.items():

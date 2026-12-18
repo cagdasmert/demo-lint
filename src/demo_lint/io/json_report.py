@@ -68,6 +68,7 @@ def report_to_dict(report: Report) -> dict[str, Any]:
                         "peak": _num(est.peak),
                         "prominence": _num(est.prominence),
                         "confident": est.confident,
+                        "ambiguous": est.ambiguous,
                     }
                     for cam, est in e.lags.items()
                 },

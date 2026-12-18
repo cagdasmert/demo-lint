@@ -78,6 +78,8 @@ def test_report_json_schema(small_dataset: Path) -> None:
         "L006",
         "L015",
         "L016",
+        "L017",
+        "L018",
     }
     json.dumps(d)
 
