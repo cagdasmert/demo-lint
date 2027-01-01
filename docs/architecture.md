@@ -28,7 +28,7 @@ data flows through a `check` run, and why it is built this way.
    calibration range. Motion checks therefore work in *joint-range units*: each joint is
    divided by its observed range, so one threshold fits every robot.
 4. **"Unknown" is not "pass".** A check that has too little signal (a robot that hardly
-   moves, a very short episode, an ambiguous correlation) says `unknown` instead of guessing.
+   moves, a very short episode, a correlation peak that resampling does not repeat) says `unknown` instead of guessing.
 5. **Dataset-relative judgement.** Many checks compare an episode with the rest of its
    dataset (typical camera lag, typical follower lag, typical action step), so a quirk shared
    by the whole recording setup is reported once, not on every episode.
@@ -81,7 +81,7 @@ modules such as `core/desync.py` can be copied into another project unchanged.
 |---|---|---|
 | `checks.py` | Turns signals into verdicts and findings; the `Kernels` interface; dataset-level finalizers | all |
 | `timestamps.py` | Gaps and non-monotonic timestamps | L001, L002 |
-| `desync.py` | Motion energies, robust normalization, NCC lag with sub-frame refinement, dataset lag statistics | L004 |
+| `desync.py` | Motion energies, robust normalization, NCC lag with sub-frame refinement, block-bootstrap support, dataset lag statistics | L004 |
 | `stillness.py` | Idle head/tail, mid-episode freeze, frozen camera | L005, L006, L015 |
 | `tracking.py` | Follower lag and residual from action and state velocities | L007 |
 | `stats.py` | Streaming mean/std/min/max (Chan et al.), comparison with `stats.json` | L013 |

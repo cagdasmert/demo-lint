@@ -1,6 +1,6 @@
 [project]
 name = "demo-lint"
-version = "0.1.0"
+version = "0.1.1"
 description = "Find the episodes in a LeRobot dataset that will hurt training, say why, and write a cleaned copy."
 dynamic = ["readme"]  # README.md with absolute links, see the fancy-pypi-readme section
 license = "Apache-2.0"

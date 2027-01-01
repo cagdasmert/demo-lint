@@ -109,7 +109,8 @@ flowchart TB
 ```
 
 The [README figure](../assets/l004_lag.svg) shows this on a real episode: the camera curve
-trails the state curve, and the correlation peaks at +2.5 frames.
+trails the state curve, and the correlation peaks at +2.2 frames. An independent measurement
+puts the same episode at +1.7 frames.
 
 **Judging, in two steps.** Each episode gets a lag estimate first. Then, per camera, the
 estimates of the whole dataset are summarised:
@@ -127,20 +128,26 @@ flowchart TD
     flag --> ex{"systematic offset AND<br/>within 1 frame of typical?"}
     sysf -.-> ex
     ex -- yes --> exp["flag, explained by the offset<br/>fix keeps it, realign repairs it"]
-    ex -- no --> real["flag: this episode is off"]
+    ex -- no --> sup{"≥ 80% of resamples<br/>also out of range?"}
+    sup -- yes --> real["flag: this episode is off"]
+    sup -- no --> unk["unknown"]
 ```
 
 - The absolute rule (|lag| > 1 frame) depends only on the episode itself, so bad episodes
   elsewhere can never flip a good one.
 - The outlier rule (robust z) adds flags for episodes far from the camera's typical lag. It is
   centred on the mode, because a minority of bad episodes drags the median but not the mode.
+- One episode is a small sample, and its best shift can land a few frames off by chance. So
+  demo-lint rebuilds the estimate 200 times from randomly drawn pieces of the episode, each about
+  0.5 s long. A flag stands only when at least `desync_min_support` of the rebuilds are also more
+  than 1 frame off, on the same side. Otherwise the verdict is `unknown`, and `fix` keeps the episode.
 - With a **systematic offset**, the recording setup is at fault, not the episodes. `fix`
   keeps episodes explained by it, and `realign` shifts it out.
 
 **Unknown** when the robot moves too little (peak below `desync_min_peak`), when the best
 shift is at the edge of the search window, when a distinct peak closer to zero is almost as
-good (`desync_ambiguity`), or when the episode is shorter than `desync_min_windows` search
-windows.
+good (`desync_ambiguity`), when the episode is shorter than `desync_min_windows` search
+windows, or when too few resamples agree (`desync_min_support`).
 
 | Threshold | Default | Meaning |
 |---|---|---|
@@ -150,11 +157,18 @@ windows.
 | `desync_min_peak` | 0.3 | minimum correlation to trust the estimate |
 | `desync_tie_margin` | 0.03 | peaks within this of the best are tied; the one nearest 0 wins |
 | `desync_ambiguity` | 0.06 | a farther peak that beats a closer one by less than this → unknown |
+| `desync_min_support` | 0.8 | share of resamples that must agree before a single episode is flagged; 0 turns the rule off |
 | `desync_mad_floor_frames` | 0.25 | floor for the spread in the z rule |
 | `desync_min_confident` | 5 | confident episodes needed before dataset statistics are used |
 | `desync_min_windows` | 3.0 | minimum episode length in search windows |
 
-**Known limits:** lags of 1–2 frames are hard to confirm by eye; cameras that repeat frames
+**How far to trust it:** the [cross-check](../bench/results/l004_crosscheck_2027-01-01.md) compared
+L004 with an independent lag measurement on 7 public datasets. Systematic offsets and flags on
+late cameras mostly held up. The few single-episode flags left on cameras that are in sync were
+mostly false, so look at those in `demo-lint review` before dropping the episodes.
+
+**Known limits:** a single episode that is off by only 2 frames, or whose camera is early rather
+than late, often ends up `unknown`; cameras that repeat frames
 (delivering fewer fps than recorded) smear the estimate slightly. demo-lint reports such a
 camera as an `info` finding.
 

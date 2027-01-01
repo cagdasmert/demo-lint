@@ -595,7 +595,7 @@ def print_summary(report: Report, *, per_episode: bool = True) -> None:
             if len(notes) > 110:
                 notes = notes[:107] + "..."
             print(f"{e.episode_index:4d} {e.length:6d} {e.duration_s:5.1f}s  {marks}  {notes}")
-        print("  (X flag, ? unknown: too little motion to judge, . pass, - not applicable)")
+        print("  (X flag, ? unknown: not enough signal to judge, . pass, - not applicable)")
     print()
     for c in ids:
         flagged = report.flagged_episodes(c)

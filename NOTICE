@@ -8,5 +8,5 @@ so101_new_calib.urdf in TheRobotStudio/SO-ARM100 (https://github.com/TheRobotStu
 licensed under the Apache License, Version 2.0.
 
 The README images in assets/ (made by bench/readme_assets.py) show output for, and frames
-from, the Hugging Face dataset lerobot/svla_so101_pickplace, licensed under the Apache License,
-Version 2.0.
+from, the Hugging Face datasets lerobot/svla_so101_pickplace and
+StrandsAgents/so101_arm2_fill_wrist, both licensed under the Apache License, Version 2.0.

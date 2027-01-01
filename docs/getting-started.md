@@ -91,7 +91,7 @@ recording time and camera names.
 | Mark | Meaning |
 |---|---|
 | `X` | flagged: the episode has this problem |
-| `?` | unknown: too little signal to judge (e.g. the robot barely moves) |
+| `?` | unknown: too little signal to judge (e.g. the robot barely moves, or the lag estimate is unstable) |
 | `.` | pass |
 | `-` | not applicable (e.g. no action column, no camera) |
 

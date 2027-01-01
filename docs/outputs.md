@@ -94,13 +94,14 @@ A stable, versioned schema: `schema_version` is bumped on any breaking change.
       "severity": "error",
       "episode": 3,
       "camera": "observation.images.up",
-      "message": "observation.images.up: video lags state by +1.30 frames (+43 ms), peak 0.54",
+      "message": "observation.images.up: video lags state by +3.10 frames (+103 ms), peak 0.54",
       "details": {
-        "lag_frames": 1.3,
-        "lag_ms": 43.3,
-        "deviation_frames": 1.274,
+        "lag_frames": 3.1,
+        "lag_ms": 103.3,
+        "deviation_frames": 3.074,
         "explained_by_systematic_offset": false,
-        "robust_z": 2.94,
+        "robust_z": 7.09,
+        "support": 0.965,
         "peak": 0.539,
         "prominence": 0.708
       }
@@ -118,7 +119,7 @@ A stable, versioned schema: `schema_version` is bumped on any breaking change.
       "idle_tail_s": 0.733,
       "lags": {
         "observation.images.up": {
-          "lag_frames": 1.3001, "peak": 0.5394, "prominence": 0.7084,
+          "lag_frames": 3.1001, "peak": 0.5394, "prominence": 0.7084,
           "confident": true, "ambiguous": false
         }
       }

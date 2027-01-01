@@ -97,6 +97,9 @@ class Thresholds:
     # a peak farther from zero lag that beats a distinct closer peak by less than this is
     # ambiguous: `unknown`, not a flag (between tie_margin and this the reading could go either way)
     desync_ambiguity: float = 0.06
+    # one episode is a small sample: flag it only when at least this share of its block-bootstrap
+    # resamples also puts the lag past desync_max_lag_frames, else `unknown`
+    desync_min_support: float = 0.8
     desync_mad_floor_frames: float = 0.25
     desync_min_confident: int = 5  # confident episodes needed before dataset statistics are used
     # an episode shorter than this many search windows (2 * search + 1 frames) is unknown: with
@@ -261,6 +264,7 @@ class LagEstimate:
     lags: FloatArray  # (L,) integer lags searched, in frames
     curve: FloatArray  # (L,) NCC at each lag
     ambiguous: bool = False  # a distinct peak closer to zero lag is within desync_ambiguity
+    resampled: FloatArray | None = None  # (R,) integer-frame lags of block-bootstrap resamples
 
 
 @dataclass(frozen=True, slots=True)
