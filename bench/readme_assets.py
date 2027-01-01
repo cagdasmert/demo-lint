@@ -238,7 +238,7 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
         "trails the state curve</text>"
     )
     p.append(f'<rect x="{ax0}" y="{y_a}" width="{aw}" height="{ha}" fill="#f6f8fa"/>')
-    for f in range(0, wn + 1, int(meta.fps // 2)):
+    for f in range(0, wn, int(meta.fps // 2)):  # the last sample is wn - 1
         x = ax0 + f / max(wn - 1, 1) * aw
         p.append(
             f'<line x1="{x:.1f}" y1="{y_a}" x2="{x:.1f}" y2="{y_a + ha}" '
@@ -281,7 +281,7 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
         f'height="{hb}" fill="#2da44e" fill-opacity="0.12"/>'
     )
     p.append(
-        f'<text x="{(band[0] + band[1]) / 2:.1f}" y="{y_b + 14}" {font} font-size="11" '
+        f'<text x="{(band[0] + band[1]) / 2:.1f}" y="{y_b + hb - 8}" {font} font-size="11" '
         'fill="#1a7f37" text-anchor="middle">in sync</text>'
     )
     p.append(poly(curve, bx0, bw, y_b + 6, hb - 12, c_lo, c_hi, "#6e7781", 2.2))
