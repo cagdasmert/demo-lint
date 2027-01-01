@@ -16,17 +16,18 @@ This page takes you from installing demo-lint to a cleaned dataset in about ten 
 - Python 3.12 or newer and [uv](https://docs.astral.sh/uv/) (recommended) or pip.
 - A LeRobot dataset: a local folder in LeRobot v3.0, v2.1 or v2.0 format, or a Hugging Face
   Hub repo id such as `lerobot/svla_so101_pickplace`.
-- Optional: a Rust toolchain, only if you want to build the Rust kernels yourself.
+- Optional: a Rust toolchain, only to build the Rust kernels yourself. Linux and Apple Silicon
+  macOS have prebuilt wheels.
 
 ## Install
 
 ```bash
-git clone https://github.com/cagdasmert/demo-lint.git
-cd demo-lint
-uv sync
+uv tool install demo-lint      # or: pip install demo-lint
 ```
 
-`uv sync` installs the core: numpy, pyarrow, PyAV (video decoding) and huggingface_hub. That
+To try it without installing, put `uvx` in front: `uvx demo-lint check <dataset>`.
+
+This installs the core: numpy, pyarrow, PyAV (video decoding) and huggingface_hub. That
 is enough for `check`, `review`, `realign`, `trim`, `inject` and `score`.
 
 Optional extras add features:
@@ -35,20 +36,28 @@ Optional extras add features:
 |---|---|---|
 | `fix` | LeRobot (`lerobot[dataset]`) | `demo-lint fix` |
 | `ros2` | `mcap`, `mcap-ros2-support` | `demo-lint import-mcap` |
-| `rust` | `demo_lint_core` (built by maturin) | faster signal kernels; results are identical |
+| `rust` | `demo-lint-core` | faster signal kernels; results are identical |
 
 ```bash
-uv sync --extra fix            # one extra
-uv sync --all-extras           # all of them
+uv tool install "demo-lint[fix]"              # one extra
+uv tool install "demo-lint[fix,ros2,rust]"    # all of them
 ```
 
 Check the install:
 
 ```bash
-uv run demo-lint --version
+demo-lint --version
 ```
 
-> In the examples below, `demo-lint` means `uv run demo-lint` when you work from the clone.
+To work on demo-lint itself, use a clone. There, `uv run demo-lint` replaces `demo-lint` in the
+examples below:
+
+```bash
+git clone https://github.com/cagdasmert/demo-lint.git
+cd demo-lint
+uv sync                        # --extra fix for one extra, --all-extras for all of them
+uv run demo-lint --version
+```
 
 ## Your first check
 

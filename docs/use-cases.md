@@ -170,10 +170,13 @@ demo-lint check ./data/pick --fail-on error --quiet --json out/report.json
 A GitHub Actions job could look like this:
 
 ```yaml
+- uses: actions/setup-python@v5
+  with:
+    python-version: "3.12"
 - name: Lint dataset
   run: |
-    uv sync
-    uv run demo-lint check ./data/pick --fail-on error --quiet --out out/report
+    pip install demo-lint
+    demo-lint check ./data/pick --fail-on error --quiet --out out/report
 - uses: actions/upload-artifact@v4
   if: always()
   with:
@@ -237,7 +240,7 @@ dataset itself is never changed.
 Install the extra and list what a bag contains:
 
 ```bash
-uv sync --extra ros2
+uv tool install "demo-lint[ros2]"
 demo-lint import-mcap ./bags --list
 ```
 
