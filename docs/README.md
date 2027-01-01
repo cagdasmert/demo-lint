@@ -33,6 +33,7 @@ flowchart LR
 | [Configuration](configuration.md) | tune thresholds, give a URDF, pick policies, map ROS 2 topics |
 | [Outputs](outputs.md) | read `report.json`, `report.html`, `decisions.json` and the manifests |
 | [Architecture](architecture.md) | see how the code is organised and why |
+| [Releasing](releasing.md) | publish a new version to PyPI |
 
 ## At a glance
 

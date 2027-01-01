@@ -1,0 +1,127 @@
+name: Release
+
+# Push a tag such as v0.1.0 to publish demo-lint-core and demo-lint to PyPI.
+# Uses PyPI trusted publishing, so no token is stored. Setup: docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag must match every version in the repository
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, tomllib
+          from pathlib import Path
+
+          def toml(path, table):
+              return tomllib.loads(Path(path).read_text())[table]["version"]
+
+          init = Path("src/demo_lint/__init__.py").read_text()
+          found = {
+              "tag": os.environ["GITHUB_REF_NAME"].removeprefix("v"),
+              "pyproject.toml": toml("pyproject.toml", "project"),
+              "src/demo_lint/__init__.py": re.search(r'__version__ = "(.+)"', init)[1],
+              "rust/pyproject.toml": toml("rust/pyproject.toml", "project"),
+              "rust/Cargo.toml": toml("rust/Cargo.toml", "package"),
+          }
+          print(found)
+          sys.exit(len(set(found.values())) != 1)
+          PY
+
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: demo-lint
+          path: dist/*
+
+  # One abi3 wheel per platform covers Python 3.12 and newer.
+  build-core:
+    needs: version
+    name: build-core (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
+        with:
+          working-directory: rust
+          command: build
+          args: --release --locked --out dist
+          manylinux: "2_28"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: core-${{ matrix.name }}
+          path: rust/dist/*
+
+  build-core-sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
+        with:
+          working-directory: rust
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: core-sdist
+          path: rust/dist/*
+
+  # First, because the demo-lint[rust] extra depends on it.
+  publish-core:
+    needs: [ci, build, build-core, build-core-sdist]
+    runs-on: ubuntu-latest
+    environment: pypi-core
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: core-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+
+  publish:
+    needs: publish-core
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: demo-lint
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3

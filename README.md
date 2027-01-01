@@ -3,7 +3,7 @@
 **What:** `demo-lint <dataset>` finds the episodes of a LeRobotDataset (v3.0, v2.0/v2.1, or ROS 2 bags via `import-mcap`) that will hurt
 training (desynced cameras, frozen followers, dropped frames, idle time, stale stats), says why,
 and writes a cleaned copy.
-**Run:** `uv run demo-lint check lerobot/svla_so101_pickplace --out out/report`
+**Run:** `uvx demo-lint check lerobot/svla_so101_pickplace --out out/report`
 **Worth stealing:** `core/desync.py`, sub-frame camera↔signal lag from motion-energy
 cross-correlation. It's pure numpy and lifts into any project that has a video and a sensor
 stream.
@@ -26,9 +26,13 @@ the robot moves with how much the image changes:
 ## Install
 
 ```bash
-uv sync                      # core: numpy, pyarrow, PyAV, huggingface_hub
-uv sync --all-extras         # + Rust kernels (rust/, built by maturin) + lerobot for `fix`
+uvx demo-lint check lerobot/svla_so101_pickplace   # run it without installing
+uv tool install demo-lint                          # or: pip install demo-lint
+uv tool install "demo-lint[fix,ros2,rust]"         # + lerobot for `fix`, ROS 2 bags, Rust kernels
 ```
+
+Needs Python 3.12 or newer. To work on demo-lint itself, clone the repository and run `uv sync`
+(`--all-extras` also builds the Rust kernels in `rust/`, which needs a Rust toolchain).
 
 ## Use
 
@@ -55,7 +59,7 @@ Formats:
   stop with the conversion command. LeRobot's converter takes v2.1, works in place and pushes
   to the Hub by default, so run it on a copy with `--push-to-hub=false`.
 - `import-mcap BAGS --topics topics.toml --out DIR` writes ROS 2 bags (`.mcap`, one per
-  episode) as a v3.0 dataset. Install it with `uv sync --extra ros2`. `--list` prints each
+  episode) as a v3.0 dataset. Install it with `pip install "demo-lint[ros2]"`. `--list` prints each
   bag's topics. The topic map is a TOML file:
 
   ```toml
