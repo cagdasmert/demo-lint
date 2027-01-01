@@ -112,6 +112,47 @@ def estimate_lag(
     )
 
 
+def resample_lags(
+    es: FloatArray, ev: FloatArray, *, max_lag: int, resamples: int = 200, seed: int = 0
+) -> FloatArray:
+    """(resamples,) peak lags, in whole frames, of block-bootstrap resamples of one episode.
+
+    The episode is cut into blocks of about `max_lag` frames (at least 6) that are drawn with
+    replacement. The spread of the result is the uncertainty of `estimate_lag`: a broad or noisy
+    correlation peak moves from resample to resample. Deterministic for a given seed.
+    """
+    es, ev = robust_normalize(es), robust_normalize(ev)
+    n = min(es.size, ev.size)
+    blocks = max(6, n // max(max_lag, 1))
+    edges = np.linspace(0, n, blocks + 1).astype(int)
+    # per block and lag: count, sums, squares and cross products, which add up across blocks
+    lags = 2 * max_lag + 1
+    a = np.zeros((lags, n))  # es[t], ev[t + k] and their count, 0 outside the overlap
+    b = np.zeros((lags, n))
+    one = np.zeros((lags, n))
+    for i, k in enumerate(range(-max_lag, max_lag + 1)):
+        t = slice(max(0, -k), min(n, n - k))
+        a[i, t], b[i, t], one[i, t] = es[t], ev[t.start + k : t.stop + k], 1.0
+    terms = np.stack([one, a, b, a * a, b * b, a * b])
+    stats = np.add.reduceat(terms, edges[:-1], axis=2)  # (6, lags, blocks)
+    rng = np.random.default_rng(seed)
+    draws = rng.multinomial(blocks, np.full(blocks, 1.0 / blocks), resamples).astype(np.float64)
+    m, x, y, xx, yy, xy = np.einsum("jkb,rb->jrk", stats, draws)  # each (resamples, lags)
+    m = np.maximum(m, 1.0)
+    var = np.maximum((xx - x * x / m) * (yy - y * y / m), 0.0)
+    ncc = np.where(var > 1e-12, (xy - x * y / m) / np.sqrt(var + 1e-12), 0.0)
+    return np.asarray(ncc.argmax(axis=1) - max_lag, dtype=np.float64)
+
+
+def lag_support(est: LagEstimate, *, reference: float, max_lag_frames: float) -> float:
+    """Share of resamples that lie more than max_lag_frames from `reference`, on the same side as
+    the estimate. 1.0 when the estimate was not resampled."""
+    if est.resampled is None:
+        return 1.0
+    side = np.sign(est.lag_frames - reference)
+    return float(np.mean((est.resampled - reference) * side > max_lag_frames))
+
+
 def closer_rival_gap(est: LagEstimate, *, min_own: float = 0.05) -> float | None:
     """How far the chosen peak rises above the best distinct peak that lies closer to zero lag
     (NCC units), or None if there is none.
@@ -173,6 +214,7 @@ class LagJudgement:
     deviation_frames: float  # lag minus the camera's typical lag (the mode)
     robust_z: float  # vs the camera's typical lag (mode), scaled by the MAD around it
     explained: bool  # flagged, but within max_lag of a systematic offset: fix the setup, keep it
+    support: float = 1.0  # share of resamples that agree the lag is out of range
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +262,7 @@ def judge_lag(
     robust_z: float,
     mad_floor_frames: float,
     min_confident: int,
+    min_support: float = 0.0,
 ) -> LagJudgement:
     """Flag |lag| > max_lag_frames, or robust z > robust_z against the camera's typical lag.
 
@@ -230,6 +273,10 @@ def judge_lag(
     mode. When the camera has a systematic
     offset, a flagged episode within max_lag_frames of the typical lag is `explained` by it:
     the recording setup needs fixing, and `fix` does not drop such episodes.
+
+    Any other flag rests on this episode alone, so it also needs `min_support`: the share of
+    resamples that are out of range too. Out of range is measured from zero, or from the typical
+    lag when the offset is systematic or only the z rule fired. Below it, the verdict is unknown.
     """
     if not est.confident:
         return LagJudgement(False, True, 0.0, 0.0, False)
@@ -241,4 +288,14 @@ def judge_lag(
     flagged = abs(est.lag_frames) > max_lag_frames or abs(z) > robust_z
     dev = est.lag_frames - summary.mode_frames
     explained = flagged and summary.systematic and abs(dev) <= max_lag_frames
-    return LagJudgement(flagged, False, dev, float(z), explained)
+    support = 1.0
+    if flagged and not explained:
+        from_mode = summary.systematic or abs(est.lag_frames) <= max_lag_frames
+        support = lag_support(
+            est,
+            reference=summary.mode_frames if from_mode else 0.0,
+            max_lag_frames=max_lag_frames,
+        )
+        if support < min_support:
+            return LagJudgement(False, True, dev, float(z), False, support)
+    return LagJudgement(flagged, False, dev, float(z), explained, support)

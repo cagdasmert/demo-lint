@@ -1,3 +1,3 @@
 """demo-lint: QA for LeRobot demonstration datasets."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

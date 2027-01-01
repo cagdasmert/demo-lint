@@ -14,7 +14,7 @@ stream.
 to act on stale pictures. demo-lint measures that delay per episode by cross-correlating how much
 the robot moves with how much the image changes:
 
-![L004: robot-state motion and camera-image motion over time, the camera curve trailing; the correlation-vs-shift curve peaks at +2.5 frames](assets/l004_lag.svg)
+![L004: robot-state motion and camera-image motion over time, the camera curve trailing; the correlation-vs-shift curve peaks at +2.2 frames](assets/l004_lag.svg)
 
 **Documentation:** [Getting started](docs/getting-started.md) ·
 [Use cases](docs/use-cases.md) · [CLI reference](docs/cli.md) · [Checks](docs/checks.md) ·
@@ -138,7 +138,7 @@ src/demo_lint/
   pipeline.py     lint, inject, realign, trim, score, fix, import_mcap, write_v3_dataset
   cli.py          argparse entry point
 rust/             demo_lint_core: the same signal kernels in Rust (PyO3 + numpy + rayon)
-bench/            AT-1 (injected corruption) and AT-3 (throughput) scripts; results/
+bench/            AT-1 (injected corruption), AT-3 (throughput) and L004 cross-check scripts; results/
 tests/            pytest; `-m slow` runs the LeRobot round-trip (AT-4)
 ```
 
@@ -146,7 +146,8 @@ tests/            pytest; `-m slow` runs the LeRobot round-trip (AT-4)
 
 | AT | Status | Evidence |
 |---|---|---|
-| AT-1 injected corruption | pass: 3 real datasets × 6 fault types × 3 severities, 100% precision and recall on every check; L004 sweep 95.5–100% recall, 0 false flags | `bench/results/at1_2026-11-21.md` (`bench/at1_injected.py`) |
+| AT-1 injected corruption | partly met: 3 real datasets × 3 severities, 100% precision and recall on every check, but the L004 shift sweep misses its 95% recall target. It catches every episode shifted by +3 or +5 frames, 56% at +2, and few that are early (33% at −3, 5% at −2); 0 false flags | `bench/results/at1_2027-01-02.md` (`bench/at1_injected.py`) |
+| L004 cross-check | an independent lag measurement agrees on whether a camera is late for 13 of 14 cameras; 89% of flags on late cameras confirmed; the few flags left on in-sync cameras (11) are mostly false | `bench/results/l004_crosscheck_2027-01-01.md` (`bench/l004_crosscheck.py`) |
 | AT-2 Rust = Python | pass: identical verdicts and findings, max lag diff 0 frames (real data + injected set) | `tests/test_golden.py` |
 | AT-3 ≥ 20× real time | pass: ~150× for 2 cameras, ~100× equivalent for 3 cameras at 640×480 (M4 Pro) | `bench/results/at3_*.md` |
 | AT-4 `fix` round-trip | pass: loads with `LeRobotDataset`, exactly the kept episodes, recomputed stats, source hash unchanged | `tests/test_fix.py` (`-m slow`) |
@@ -171,5 +172,5 @@ Copyright 2026 cagdasmert. Apache License 2.0, see [LICENSE](LICENSE) and [NOTIC
 
 The built-in SO-100/SO-101 joint limits (L019) are values from the `so101_new_calib.urdf` of
 [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100), also Apache-2.0. The
-README images (made by `bench/readme_assets.py`) show `lerobot/svla_so101_pickplace`
-(Apache-2.0).
+README images (made by `bench/readme_assets.py`) show `lerobot/svla_so101_pickplace` and
+`StrandsAgents/so101_arm2_fill_wrist` (both Apache-2.0).

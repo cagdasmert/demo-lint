@@ -210,6 +210,11 @@ def check_episode(
                 est = dataclasses.replace(est, confident=False, ambiguous=True)
             if n < th.desync_min_windows * (2 * max_lag + 1):
                 est = dataclasses.replace(est, confident=False)
+            if est.confident:
+                est = dataclasses.replace(
+                    est,
+                    resampled=desync.resample_lags(state_energy[:n], v.energy[:n], max_lag=max_lag),
+                )
             lags[v.camera] = est
     verdicts["L004"] = Verdict.SKIP if not lags else Verdict.UNKNOWN
 
@@ -408,6 +413,7 @@ def finalize_desync(
                 robust_z=th.desync_robust_z,
                 mad_floor_frames=th.desync_mad_floor_frames,
                 min_confident=th.desync_min_confident,
+                min_support=th.desync_min_support,
             )
             per_cam.append(
                 Verdict.UNKNOWN if j.unknown else (Verdict.FLAG if j.flagged else Verdict.PASS)
@@ -431,6 +437,7 @@ def finalize_desync(
                             "deviation_frames": round(j.deviation_frames, 3),
                             "explained_by_systematic_offset": j.explained,
                             "robust_z": round(j.robust_z, 2),
+                            "support": round(j.support, 3),
                             "peak": round(est.peak, 3),
                             "prominence": round(est.prominence, 3),
                         },

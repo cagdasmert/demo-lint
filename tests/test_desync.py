@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -111,3 +113,42 @@ def test_closer_rival_gap_measures_the_lead_over_a_peak_nearer_zero() -> None:
     assert closer_rival_gap(_two_peak_estimate(0.0, 0.6)) is None  # one peak only
     near_wins = _two_peak_estimate(0.6, 0.3)
     assert near_wins.lag_frames == 0.0 and closer_rival_gap(near_wins) is None
+
+
+def _noisy_pair(shift: int, noise: float, seed: int, n: int = 240) -> tuple[np.ndarray, np.ndarray]:
+    """Slow motion energy and a copy `shift` frames late, with independent noise."""
+    rng = np.random.default_rng(seed)
+    base = np.convolve(rng.normal(size=n + 40), np.hanning(21), mode="same")
+    es = base[20 : 20 + n] + noise * rng.normal(size=n)
+    ev = base[20 - shift : 20 - shift + n] + noise * rng.normal(size=n)
+    return es, ev
+
+
+def test_resampled_lags_are_tight_for_a_clear_shift_and_deterministic() -> None:
+    from demo_lint.core.desync import lag_support, resample_lags
+
+    es, ev = _noisy_pair(4, 0.2, seed=1)
+    boot = resample_lags(es, ev, max_lag=15)
+    assert boot.shape == (200,)
+    assert np.array_equal(boot, resample_lags(es, ev, max_lag=15))
+    est = dataclasses.replace(estimate_lag(es, ev, max_lag=15), resampled=boot)
+    assert lag_support(est, reference=0.0, max_lag_frames=1.0) > 0.95
+    assert lag_support(est, reference=4.0, max_lag_frames=1.0) < 0.2
+
+
+def test_a_lag_most_resamples_do_not_repeat_is_unknown_not_a_flag() -> None:
+    summary = summarize_lags([0.1, 0.0, -0.1, 0.2, 0.1, 0.0], max_lag_frames=1.0, min_confident=5)
+    half = np.array([0.0] * 100 + [3.0] * 100)
+    weak = dataclasses.replace(_est(2.5), resampled=half)
+    j = judge_lag(weak, summary, **KW, min_support=0.8)  # type: ignore[arg-type]
+    assert j.unknown and not j.flagged and j.support == 0.5
+    strong = dataclasses.replace(_est(2.5), resampled=np.full(200, 3.0))
+    j = judge_lag(strong, summary, **KW, min_support=0.8)  # type: ignore[arg-type]
+    assert j.flagged and j.support == 1.0
+
+
+def test_a_systematic_offset_needs_no_support_from_the_single_episode() -> None:
+    summary = summarize_lags([2.5, 2.4, 2.6, 2.5, 2.3, 2.7], max_lag_frames=1.0, min_confident=5)
+    est = dataclasses.replace(_est(2.5), resampled=np.array([0.0] * 100 + [3.0] * 100))
+    j = judge_lag(est, summary, **KW, min_support=0.8)  # type: ignore[arg-type]
+    assert j.flagged and j.explained

@@ -1,15 +1,16 @@
 """Generate the README images in assets/ from real runs.
 
     uv run python bench/readme_assets.py data/hub/lerobot__svla_so101_pickplace \
-        data/hub/lerobot__svla_so101_pickplace
+        data/hub/StrandsAgents__so101_arm2_fill_wrist
 
 - assets/check.svg: the terminal output of `demo-lint check` on the first dataset (episode table,
   cut to the first rows, plus the summary), drawn as SVG text.
 - assets/l004_lag.svg: the L004 method on one flagged episode of the second dataset: a few
   frames, state vs. video motion energy over the most active seconds, and the NCC-vs-lag curve
-  with the estimated lag.
+  with the estimated lag. The default episode's lag is confirmed by an independent method
+  (bench/l004_crosscheck.py: +1.7 frames).
 
-lerobot/svla_so101_pickplace is Apache-2.0 (its Hugging Face dataset card).
+Both datasets are Apache-2.0 (their Hugging Face dataset cards).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import dataclasses
 import io
 import re
 from fractions import Fraction
@@ -168,6 +170,9 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
     max_lag = round(0.5 * meta.fps)
     est = desync.estimate_lag(es, ev, max_lag=max_lag)
     curve = est.curve
+    boot = desync.resample_lags(es, ev, max_lag=max_lag)
+    est = dataclasses.replace(est, resampled=boot)
+    support = desync.lag_support(est, reference=0.0, max_lag_frames=th.desync_max_lag_frames)
 
     # window: the most active stretch of the state (largest summed energy)
     wn = int(window_s * meta.fps)
@@ -199,8 +204,12 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
             f'href="data:image/jpeg;base64,{jpeg_b64(rgb[fi])}"/>'
         )
         p.append(
+            f'<rect x="{x:.1f}" y="{y_strip + fh - 20:.1f}" width="58" height="20" '
+            'fill="#000000" fill-opacity="0.6"/>'
+        )
+        p.append(
             f'<text x="{x + 6:.1f}" y="{y_strip + fh - 7:.1f}" {font} font-size="11" '
-            f'fill="#ffffff" stroke="#000000" stroke-width="0.4">t = {fi / meta.fps:.1f} s'
+            f'fill="#ffffff">t = {fi / meta.fps:.1f} s'
             "</text>"
         )
 
@@ -257,7 +266,7 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
         f'<text x="{pad}" y="{y_b - 14}" {font} font-size="13" fill="#1f2328">'
         '<tspan font-weight="600">How well they match when the camera is shifted.</tspan> '
         f"Correlation peaks at {est.lag_frames:+.2f} frames (peak {est.peak:.2f}); "
-        "flagged when |lag| &gt; 1 frame</text>"
+        f"{support:.0%} of resamples are past 1 frame</text>"
     )
     p.append(f'<rect x="{bx0}" y="{y_b}" width="{bw}" height="{hb}" fill="#f6f8fa"/>')
     c_lo, c_hi = float(min(curve.min(), 0.0)), float(max(curve.max(), 0.1))
@@ -291,7 +300,7 @@ def lag_svg(root: Path, episode: int, camera: str, window_s: float, source: str)
         'stroke-width="2" stroke-dasharray="5 4"/>'
     )
     p.append(
-        f'<text x="{xl + 6:.1f}" y="{y_b + 28}" {font} font-size="12" fill="#cf222e">'
+        f'<text x="{xl + 6:.1f}" y="{y_b + hb - 8}" {font} font-size="12" fill="#cf222e">'
         f"{est.lag_frames:+.1f} frames</text>"
     )
     p.append(
@@ -309,9 +318,9 @@ def main() -> None:
     ap.add_argument("check_dataset", type=Path)
     ap.add_argument("lag_dataset", type=Path)
     ap.add_argument("--rows", type=int, default=12)
-    ap.add_argument("--episode", type=int, default=16)
-    ap.add_argument("--camera", default="observation.images.side")
-    ap.add_argument("--lag-source", default="lerobot/svla_so101_pickplace")
+    ap.add_argument("--episode", type=int, default=14)
+    ap.add_argument("--camera", default="observation.images.wrist")
+    ap.add_argument("--lag-source", default="StrandsAgents/so101_arm2_fill_wrist")
     ap.add_argument("--window", type=float, default=3.0, help="seconds shown in the energy plot")
     args = ap.parse_args()
     ASSETS.mkdir(exist_ok=True)

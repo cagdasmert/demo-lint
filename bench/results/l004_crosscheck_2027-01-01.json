@@ -1,0 +1,414 @@
+[
+ {
+  "dataset": "lerobot__svla_so100_pickplace",
+  "camera": "observation.images.top",
+  "r2": 0.9404237796253677,
+  "l004_typical": 2.486197740262455,
+  "joints": "6/6",
+  "pose_lag": 2.6093265330536335,
+  "ci": [
+   2.335994092088083,
+   2.9009492382462154
+  ],
+  "self": -0.059360816247187406,
+  "usable": true,
+  "shift_mae": 0.3704408503318236,
+  "episode_abs_diff_median": 0.9287284152506445,
+  "past_1": {
+   "n": 37,
+   "confirmed": 36,
+   "contradicted": 1
+  },
+  "flag": {
+   "n": 32,
+   "confirmed": 31,
+   "contradicted": 1
+  },
+  "ep_iqr": 1.054077891001783
+ },
+ {
+  "dataset": "lerobot__svla_so100_pickplace",
+  "camera": "observation.images.wrist",
+  "r2": 0.9250006229438248,
+  "l004_typical": 2.0222961982113024,
+  "joints": "6/6",
+  "pose_lag": 2.8366580028658097,
+  "ci": [
+   2.5424064688922563,
+   3.08567523086409
+  ],
+  "self": -0.059360816247187406,
+  "usable": true,
+  "shift_mae": 0.20548491274907074,
+  "episode_abs_diff_median": 1.3266405018217422,
+  "past_1": {
+   "n": 36,
+   "confirmed": 34,
+   "contradicted": 2
+  },
+  "flag": {
+   "n": 33,
+   "confirmed": 32,
+   "contradicted": 1
+  },
+  "ep_iqr": 0.7526928713214045
+ },
+ {
+  "dataset": "lerobot__svla_so100_stacking",
+  "camera": "observation.images.top",
+  "r2": 0.8492661392455263,
+  "l004_typical": 2.235812841741036,
+  "joints": "6/6",
+  "pose_lag": 2.3118693471579377,
+  "ci": [
+   1.6591561859062463,
+   2.8947936292467134
+  ],
+  "self": 0.00505976391929952,
+  "usable": true,
+  "shift_mae": 0.32223358472549174,
+  "episode_abs_diff_median": 1.8337624714856722,
+  "past_1": {
+   "n": 28,
+   "confirmed": 20,
+   "contradicted": 6
+  },
+  "flag": {
+   "n": 14,
+   "confirmed": 11,
+   "contradicted": 3
+  },
+  "ep_iqr": 2.586651489680647
+ },
+ {
+  "dataset": "lerobot__svla_so100_stacking",
+  "camera": "observation.images.wrist",
+  "r2": 0.8296976084745574,
+  "l004_typical": 1.8958124458828876,
+  "joints": "6/6",
+  "pose_lag": 2.215837450431619,
+  "ci": [
+   1.894286952850376,
+   2.568265939870186
+  ],
+  "self": 0.00505976391929952,
+  "usable": true,
+  "shift_mae": 0.477507002695959,
+  "episode_abs_diff_median": 0.7111758166687827,
+  "past_1": {
+   "n": 45,
+   "confirmed": 43,
+   "contradicted": 1
+  },
+  "flag": {
+   "n": 45,
+   "confirmed": 43,
+   "contradicted": 1
+  },
+  "ep_iqr": 1.0461508585949009
+ },
+ {
+  "dataset": "Unidroid__franka-tabletop-v1-2126",
+  "camera": "observation.images.cam_exterior_left",
+  "r2": 0.6495918883033945,
+  "l004_typical": -0.473620198172215,
+  "joints": "4/8",
+  "pose_lag": 0.1857407235168165,
+  "ci": [
+   -0.012290355691369869,
+   0.4531087425395914
+  ],
+  "self": 0.003290075199951174,
+  "usable": true,
+  "shift_mae": 0.2796406017448131,
+  "episode_abs_diff_median": 1.586184526332841,
+  "past_1": {
+   "n": 12,
+   "confirmed": 0,
+   "contradicted": 11
+  },
+  "flag": {
+   "n": 5,
+   "confirmed": 0,
+   "contradicted": 5
+  },
+  "ep_iqr": 0.6387948875036997
+ },
+ {
+  "dataset": "Unidroid__franka-tabletop-v1-2126",
+  "camera": "observation.images.cam_exterior_right",
+  "r2": 0.684723634779084,
+  "l004_typical": -0.7515873778326823,
+  "joints": "3/8",
+  "pose_lag": -0.05668791383668881,
+  "ci": [
+   -0.32066495061353034,
+   0.17852224724950502
+  ],
+  "self": 0.003290075199951174,
+  "usable": true,
+  "shift_mae": 0.23565676853639217,
+  "episode_abs_diff_median": 1.4291172012739126,
+  "past_1": {
+   "n": 13,
+   "confirmed": 0,
+   "contradicted": 11
+  },
+  "flag": {
+   "n": 3,
+   "confirmed": 0,
+   "contradicted": 3
+  },
+  "ep_iqr": 0.7112246669588609
+ },
+ {
+  "dataset": "Unidroid__franka-tabletop-v1-2126",
+  "camera": "observation.images.cam_wrist",
+  "r2": 0.9549247086070748,
+  "l004_typical": -0.03669770483741219,
+  "joints": "1/8",
+  "pose_lag": 0.01265627620685008,
+  "ci": [
+   -0.02059324507075203,
+   0.04642021022015006
+  ],
+  "self": 0.003290075199951174,
+  "usable": true,
+  "shift_mae": 0.535944336280003,
+  "episode_abs_diff_median": 0.07125463278241473,
+  "past_1": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "flag": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "ep_iqr": 0.1153383339164615
+ },
+ {
+  "dataset": "Unidroid__franka-tabletop-v1-2126",
+  "camera": "observation.images.cam_front",
+  "r2": -1.2758858016687649,
+  "l004_typical": 6.072293027516098,
+  "usable": false
+ },
+ {
+  "dataset": "lerobot__aloha_static_thread_velcro",
+  "camera": "observation.images.cam_high",
+  "r2": 0.9209387041002147,
+  "l004_typical": null,
+  "joints": "14/14",
+  "pose_lag": 4.6967739174756655,
+  "ci": [
+   3.8129658692963933,
+   5.728804744208311
+  ],
+  "self": 0.055622376621470106,
+  "usable": true,
+  "shift_mae": 0.2859701547711672,
+  "episode_abs_diff_median": null,
+  "past_1": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "flag": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "ep_iqr": 1.4929496843977388
+ },
+ {
+  "dataset": "lerobot__aloha_static_thread_velcro",
+  "camera": "observation.images.cam_left_wrist",
+  "r2": 0.9033958114356034,
+  "l004_typical": 1.6604855171717716,
+  "joints": "14/14",
+  "pose_lag": 1.6662556528054984,
+  "ci": [
+   1.1774448191656663,
+   2.1731074723522172
+  ],
+  "self": 0.055622376621470106,
+  "usable": true,
+  "shift_mae": 0.22727117555262927,
+  "episode_abs_diff_median": 1.1966964612447952,
+  "past_1": {
+   "n": 29,
+   "confirmed": 25,
+   "contradicted": 2
+  },
+  "flag": {
+   "n": 27,
+   "confirmed": 25,
+   "contradicted": 0
+  },
+  "ep_iqr": 1.493317684723906
+ },
+ {
+  "dataset": "lerobot__aloha_static_thread_velcro",
+  "camera": "observation.images.cam_low",
+  "r2": 0.8527610411719379,
+  "l004_typical": -0.3520732745470605,
+  "joints": "14/14",
+  "pose_lag": 2.3402763051118893,
+  "ci": [
+   1.2284541366422028,
+   3.5800515779946456
+  ],
+  "self": 0.055622376621470106,
+  "usable": true,
+  "shift_mae": 0.3280030925148861,
+  "episode_abs_diff_median": 4.065290448213894,
+  "past_1": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "flag": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "ep_iqr": 2.6122080405714314
+ },
+ {
+  "dataset": "lerobot__aloha_static_thread_velcro",
+  "camera": "observation.images.cam_right_wrist",
+  "r2": 0.9197348020784597,
+  "l004_typical": 1.9945902901774732,
+  "joints": "14/14",
+  "pose_lag": 2.3165835536720984,
+  "ci": [
+   2.0106071117961264,
+   2.626606114604222
+  ],
+  "self": 0.055622376621470106,
+  "usable": true,
+  "shift_mae": 0.49002555259438574,
+  "episode_abs_diff_median": 0.701782564517579,
+  "past_1": {
+   "n": 42,
+   "confirmed": 42,
+   "contradicted": 0
+  },
+  "flag": {
+   "n": 39,
+   "confirmed": 39,
+   "contradicted": 0
+  },
+  "ep_iqr": 0.6915727342804248
+ },
+ {
+  "dataset": "lerobot__svla_so101_pickplace",
+  "camera": "observation.images.up",
+  "r2": 0.952232088786865,
+  "l004_typical": 0.025917251447612255,
+  "joints": "6/6",
+  "pose_lag": 0.3593849081322843,
+  "ci": [
+   0.19386437899722814,
+   0.5374278368073525
+  ],
+  "self": 0.008765209677654965,
+  "usable": true,
+  "shift_mae": 0.22072874620897973,
+  "episode_abs_diff_median": 0.49546971243583815,
+  "past_1": {
+   "n": 5,
+   "confirmed": 1,
+   "contradicted": 4
+  },
+  "flag": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "ep_iqr": 0.6615327515427637
+ },
+ {
+  "dataset": "lerobot__svla_so101_pickplace",
+  "camera": "observation.images.side",
+  "r2": 0.9518938440011371,
+  "l004_typical": 0.23322545142342888,
+  "joints": "6/6",
+  "pose_lag": 0.3255594329926382,
+  "ci": [
+   0.16150072332229548,
+   0.4789759947468747
+  ],
+  "self": 0.008765209677654965,
+  "usable": true,
+  "shift_mae": 0.21830039460674025,
+  "episode_abs_diff_median": 0.7825184166305215,
+  "past_1": {
+   "n": 18,
+   "confirmed": 0,
+   "contradicted": 13
+  },
+  "flag": {
+   "n": 3,
+   "confirmed": 0,
+   "contradicted": 2
+  },
+  "ep_iqr": 0.5481522122482135
+ },
+ {
+  "dataset": "StrandsAgents__so101_arm2_fill_wrist",
+  "camera": "observation.images.wrist",
+  "r2": 0.8989651201615146,
+  "l004_typical": 1.9197211794868414,
+  "joints": "5/6",
+  "pose_lag": 1.181136318467708,
+  "ci": [
+   1.026791535265224,
+   1.3317703489327266
+  ],
+  "self": 0.007754246709524705,
+  "usable": true,
+  "shift_mae": 0.15249856819378566,
+  "episode_abs_diff_median": 0.8023198670444207,
+  "past_1": {
+   "n": 61,
+   "confirmed": 43,
+   "contradicted": 2
+  },
+  "flag": {
+   "n": 60,
+   "confirmed": 42,
+   "contradicted": 2
+  },
+  "ep_iqr": 0.5595135886980955
+ },
+ {
+  "dataset": "lerobot__aloha_sim_insertion_human",
+  "camera": "observation.images.top",
+  "r2": 0.8477626273354391,
+  "l004_typical": 0.09248329211377238,
+  "joints": "12/14",
+  "pose_lag": 0.21471434635742026,
+  "ci": [
+   -0.2929161615565651,
+   0.7971034199895607
+  ],
+  "self": -0.005979742221529593,
+  "usable": true,
+  "shift_mae": 0.7552811068705965,
+  "episode_abs_diff_median": 1.092591797422164,
+  "past_1": {
+   "n": 1,
+   "confirmed": 1,
+   "contradicted": 0
+  },
+  "flag": {
+   "n": 0,
+   "confirmed": 0,
+   "contradicted": 0
+  },
+  "ep_iqr": 1.8894005150766033
+ }
+]

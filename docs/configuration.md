@@ -66,6 +66,7 @@ per check in [Checks](checks.md). The full list with defaults:
 | L004 | `desync_min_peak` | 0.3 |
 | L004 | `desync_tie_margin` | 0.03 |
 | L004 | `desync_ambiguity` | 0.06 |
+| L004 | `desync_min_support` | 0.8 |
 | L004 | `desync_mad_floor_frames` | 0.25 |
 | L004 | `desync_min_confident` | 5 |
 | L004 | `desync_min_windows` | 3.0 |
